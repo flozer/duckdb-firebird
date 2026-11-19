@@ -399,6 +399,11 @@ unique_ptr<FunctionData> FirebirdExecuteBind(ClientContext &context, TableFuncti
     }
     CheckWritable(bind->attach, bind->alias);
     CheckSessionStatement(bind->sql);
+    // A CREATE DATABASE runs once, without an attachment; a source would
+    // prepare it, and a prepare error quotes the statement and its password.
+    if (bind->has_source && IsCreateDatabaseStatement(bind->sql)) {
+        throw BinderException("%s: CREATE DATABASE takes no source", kFunctionName);
+    }
     if (!explicit_batch) {
         Value v;
         if (context.TryGetCurrentSetting("firebird_write_batch_size", v) && !v.IsNull()) {
@@ -528,7 +533,11 @@ void FirebirdExecuteFunction(ClientContext &context, TableFunctionInput &data, D
     int64_t executions = 0;
     bool rows_unknown = !bind.count_rows;
     std::string write_mode = "row";
-    RecordFirebirdWrite(context, bind.logged_sql, "execute", "", -1);
+    // (The bind refuses one with a source.)
+    const bool create_db = IsCreateDatabaseStatement(bind.sql);
+    // A CREATE DATABASE statement carries a password: never log it.
+    RecordFirebirdWrite(context, create_db ? "CREATE DATABASE <statement not logged>" : bind.logged_sql, "execute", "",
+                        -1);
     auto obs = GetObservabilityState(context);
     const auto t0 = std::chrono::steady_clock::now();
     // A DuckDB interrupt cancels the Firebird request the call waits on (see
@@ -545,7 +554,11 @@ void FirebirdExecuteFunction(ClientContext &context, TableFunctionInput &data, D
         auto writes = LockFirebirdWrites(context, *bind.attach.catalog);
         // Each branch frees its statement at its end, before the commit
         // below hands its connection back to the write pool (which may close it).
-        if (!bind.has_source) {
+        if (create_db) {
+            // Creates another database; this ATTACH's transaction is not involved.
+            FirebirdCreateDatabase(bind.sql, bind.attach.dialect);
+            executions = 1;
+        } else if (!bind.has_source) {
             auto &conn = GetFirebirdWriteConnection(context, *bind.attach.catalog, bind.lock_timeout_s);
             cancel = make_uniq<FirebirdCancelGuard>(context, &conn);
             FirebirdStatement stmt(conn, bind.sql, FirebirdStatement::PrepareOnlyTag {});
@@ -766,7 +779,7 @@ void FirebirdExecuteFunction(ClientContext &context, TableFunctionInput &data, D
         // write here, before the row is returned. Inside BEGIN ... COMMIT
         // nothing changes. (1.5 materializes the result instead; see the
         // bind.)
-        if (context.transaction.IsAutoCommit()) {
+        if (context.transaction.IsAutoCommit() && !create_db) {
             // The guard goes before the commit, which may give the
             // connection back (a guard must not outlive it); no cancel is
             // sent after this. A raise sent before it could still land on
