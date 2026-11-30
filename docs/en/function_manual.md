@@ -667,7 +667,12 @@ Returns one row:
   nested statement), this extension's query log and error messages show
   every string literal of it as `'***'`, and also a password written without
   quotes (`PASSWORD masterkey`, which Firebird refuses with an error that
-  quotes it). DuckDB's own logs and the client still see the call as typed.
+  quotes it). In `CREATE USER`, `ALTER USER`, `CREATE DATABASE` and
+  `EXECUTE STATEMENT ... AS USER ... PASSWORD`, that is everything after
+  `PASSWORD` up to a blank, a `;` or a comment. Elsewhere `PASSWORD` can be
+  a column, so only a word that follows it is, unless it is a keyword
+  (`WHERE PASSWORD IS NULL` stays as written). DuckDB's own logs and the
+  client still see the call as typed.
 - **Two calls in one statement** (for example under `UNION ALL`) run one
   after the other on the DuckDB transaction's write connection. On DuckDB
   2.0, in autocommit, this form is refused: run it between `BEGIN` and

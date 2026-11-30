@@ -927,8 +927,13 @@ Retorna uma linha:
   um comando aninhado), o log de queries e as mensagens de erro desta
   extensao mostram todos os literais dele como `'***'`, e tambem uma senha
   escrita sem aspas (`PASSWORD masterkey`, que o Firebird recusa com um erro
-  que a cita). Os logs do proprio DuckDB e o cliente ainda veem a chamada
-  como digitada.
+  que a cita). Em `CREATE USER`, `ALTER USER`, `CREATE DATABASE` e
+  `EXECUTE STATEMENT ... AS USER ... PASSWORD`, ela e tudo o que vem depois
+  de `PASSWORD` ate um espaco, um `;` ou um comentario. Nos demais comandos
+  `PASSWORD` pode ser uma coluna, entao so uma palavra que a segue e senha,
+  a menos que seja uma palavra-chave (`WHERE PASSWORD IS NULL` fica como
+  esta). Os logs do proprio DuckDB e o cliente ainda veem a chamada como
+  digitada.
 - **Duas chamadas num comando** (por exemplo com `UNION ALL`) rodam uma
   depois da outra na conexao de escrita da transacao DuckDB. No DuckDB 2.0,
   em autocommit, essa forma e recusada: rode-a entre `BEGIN` e `COMMIT`

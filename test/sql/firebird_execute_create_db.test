@@ -89,9 +89,14 @@ SELECT * FROM firebird_execute('rw', 'CREATE/**/DATABASE ''' || getvariable('new
 ----
 CREATE DATABASE takes no source
 
-# It runs once: batch_size := is refused.
+# It runs once: batch_size := is refused, 0 included.
 statement error
 SELECT * FROM firebird_execute('rw', getvariable('create_sql'), batch_size := 10);
+----
+CREATE DATABASE takes no batch_size
+
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'), batch_size := 0);
 ----
 CREATE DATABASE takes no batch_size
 
@@ -118,8 +123,20 @@ SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db
 ----
 <!REGEX>:(?s).*m4ster.*
 
-# A choice of its columns (DuckDB 2.0 runs it as the whole statement too),
-# with SET firebird_write_batch_size: no batch, and a note saying so.
+# A keyword that can follow a column elsewhere: here it is the password.
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD default');
+----
+<!REGEX>:(?si).*default.*
+
+query I
+SELECT lower(error_message) LIKE '%default%' FROM firebird_last_query();
+----
+false
+
+# Selecting only some of its columns still runs it once. With SET
+# firebird_write_batch_size it runs without a batch, and the record's
+# not_pushed_reasons says so.
 statement ok
 SET VARIABLE p_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
 

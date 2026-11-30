@@ -160,13 +160,18 @@ struct SqlLiteral {
     size_t begin;
     size_t end;
     std::string text;
-    // A password written without quotes: an identifier token, not a literal
-    // (false when not given).
+    // A password written without quotes, not a literal (false when not
+    // given). text is what the log hides; tokens are what an error can quote
+    // of it, hidden there as whole words.
     bool bare;
+    std::vector<std::string> tokens;
 };
 
+// A byte of a word: ASCII letters, digits, _ and $, and every byte of a
+// non-ASCII character (Firebird quotes one such character whole).
 bool IsSqlWordChar(char c) {
-    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+    const auto u = static_cast<unsigned char>(c);
+    return std::isalnum(u) || c == '_' || c == '$' || u >= 0x80;
 }
 
 // From i, past blanks and -- / block comments.
@@ -210,15 +215,106 @@ bool IsColumnFollower(const std::string &word) {
     return false;
 }
 
+// The word at i (after blanks and comments), upper case; empty if none.
+std::string NextSqlWord(const std::string &sql, size_t &i) {
+    i = SkipBlanksAndComments(sql, i);
+    const size_t start = i;
+    while (i < sql.size() && IsSqlWordChar(sql[i])) {
+        ++i;
+    }
+    return StringUtil::Upper(sql.substr(start, i - start));
+}
+
+// Whether the word after PASSWORD in this statement is always the password:
+// CREATE [OR ALTER] USER, ALTER [CURRENT] USER, RECREATE USER, CREATE
+// DATABASE. Elsewhere PASSWORD can be a column.
+bool IsPasswordStatement(const std::string &sql) {
+    size_t i = 0;
+    auto first = NextSqlWord(sql, i);
+    auto second = NextSqlWord(sql, i);
+    if (first == "CREATE" && second == "OR") {
+        if (NextSqlWord(sql, i) != "ALTER") {
+            return false;
+        }
+        second = NextSqlWord(sql, i);
+    } else if (first == "ALTER" && second == "CURRENT") {
+        second = NextSqlWord(sql, i);
+    }
+    if (first == "CREATE" || first == "ALTER" || first == "RECREATE") {
+        return second == "USER" || (first == "CREATE" && second == "DATABASE");
+    }
+    return false;
+}
+
+// Where a password written without quotes ends, for the log: the whole run up
+// to a blank, ';', a quote or a comment, whatever its first character; a
+// "..." token with its quotes.
+size_t BarePasswordEnd(const std::string &sql, size_t j) {
+    const size_t n = sql.size();
+    size_t k = j;
+    if (sql[j] == '"') {
+        for (++k; k < n; ++k) {
+            if (sql[k] == '"') {
+                if (k + 1 < n && sql[k + 1] == '"') {
+                    ++k;
+                    continue;
+                }
+                return k + 1;
+            }
+        }
+        return n;
+    }
+    while (k < n && !std::isspace(static_cast<unsigned char>(sql[k])) && sql[k] != ';' && sql[k] != '\'' &&
+           sql[k] != '"' && sql.compare(k, 2, "--") != 0 && sql.compare(k, 2, "/*") != 0) {
+        ++k;
+    }
+    return k;
+}
+
+// What an error can quote of a password written without quotes, at j..k: the
+// run itself, and the token Firebird's lexer reads at its start ("Token
+// unknown"): a run of digits, one non-ASCII character (also its first byte
+// alone), a run of ASCII identifier characters, or the "..." token.
+std::vector<std::string> BarePasswordTokens(const std::string &sql, size_t j, size_t k) {
+    std::vector<std::string> tokens {sql.substr(j, k - j)};
+    const auto u = static_cast<unsigned char>(sql[j]);
+    size_t e = j;
+    if (std::isdigit(u)) {
+        while (e < k && std::isdigit(static_cast<unsigned char>(sql[e]))) {
+            ++e;
+        }
+    } else if (u >= 0xC0) {
+        tokens.push_back(sql.substr(j, 1));
+        for (++e; e < k && (static_cast<unsigned char>(sql[e]) & 0xC0) == 0x80; ++e) {
+        }
+    } else if (std::isalpha(u) || u == '_' || u == '$') {
+        while (e < k && static_cast<unsigned char>(sql[e]) < 0x80 && IsSqlWordChar(sql[e])) {
+            ++e;
+        }
+    } else if (u == '"' && k - j > 2) {
+        tokens.push_back(sql.substr(j + 1, k - j - 2));
+    }
+    if (e > j && e < k) {
+        tokens.push_back(sql.substr(j, e - j));
+    }
+    return tokens;
+}
+
 // Reads a statement the way Firebird's lexer does for what matters here:
 // comments, quoted identifiers, '...' and q'...' literals. Returns the
 // literals, and in password_word whether the word PASSWORD appears outside
-// them. A password written without quotes after that word (an identifier
-// token) is returned too, marked bare.
+// them. A password written without quotes after that word is returned too,
+// marked bare.
 std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_word) {
     std::vector<SqlLiteral> out;
     password_word = false;
     const size_t n = sql.size();
+    // In a user or database statement, and after EXECUTE STATEMENT ... AS
+    // USER (until the next ';'), the word after PASSWORD is the password.
+    const bool password_statement = IsPasswordStatement(sql);
+    bool exec_statement = false;
+    bool exec_user = false;
+    std::string previous_word;
     size_t i = 0;
     while (i < n) {
         const char c = sql[i];
@@ -274,30 +370,49 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
             while (i < n && IsSqlWordChar(sql[i])) {
                 ++i;
             }
-            if (StringUtil::CIEquals(sql.substr(start, i - start), "PASSWORD")) {
+            const auto word = StringUtil::Upper(sql.substr(start, i - start));
+            if (word == "STATEMENT" && previous_word == "EXECUTE") {
+                exec_statement = true;
+            } else if (word == "USER" && exec_statement) {
+                exec_user = true;
+            }
+            previous_word = word;
+            if (word == "PASSWORD") {
                 password_word = true;
                 // A password written without quotes (PASSWORD masterkey) is
-                // no literal, but a parse error quotes it ("Token unknown").
-                // Read the next token as Firebird's lexer does: skip blanks
-                // and comments; a quote starts a literal (read below); a
-                // run of identifier characters is the password, unless it is
-                // a keyword that follows a column named PASSWORD
+                // no literal, but a parse error quotes it ("Token unknown"),
+                // and a prepare error the statement. Past blanks and
+                // comments, a quote starts a literal (read below). In a user
+                // or database statement, whatever comes next is the
+                // password. Elsewhere PASSWORD can be a column: only a word
+                // is, unless it is a keyword that follows a column
                 // (WHERE PASSWORD IS NULL, PASSWORD VARCHAR(20)).
                 size_t j = SkipBlanksAndComments(sql, i);
                 const bool quoted = j < n && (sql[j] == '\'' ||
                                               ((sql[j] == 'q' || sql[j] == 'Q') && j + 1 < n && sql[j + 1] == '\''));
-                if (j < n && !quoted && IsSqlWordChar(sql[j])) {
-                    size_t k = j;
-                    while (k < n && IsSqlWordChar(sql[k])) {
-                        ++k;
+                if (j < n && !quoted && sql[j] != ';') {
+                    const bool always = password_statement || exec_user;
+                    size_t w = j;
+                    while (w < n && IsSqlWordChar(sql[w])) {
+                        ++w;
                     }
-                    if (!IsColumnFollower(sql.substr(j, k - j))) {
-                        out.push_back({j, k, sql.substr(j, k - j), true});
+                    if (always || (w > j && !IsColumnFollower(sql.substr(j, w - j)))) {
+                        const size_t k = BarePasswordEnd(sql, j);
+                        out.push_back({j, k, sql.substr(j, k - j), true, BarePasswordTokens(sql, j, k)});
+                        i = k;
+                    } else {
+                        i = w;
                     }
-                    i = k;
                 }
             }
         } else {
+            if (c == ';') {
+                exec_statement = false;
+                exec_user = false;
+            }
+            if (!std::isspace(static_cast<unsigned char>(c))) {
+                previous_word.clear();
+            }
             ++i;
         }
     }
@@ -332,7 +447,12 @@ std::string RedactPasswords(const std::string &sql, std::vector<std::string> &se
         out += "'***'";
         last = literal.end;
         if (literal.bare) {
-            words.push_back(literal.text);
+            for (auto &token : literal.tokens) {
+                words.push_back(token);
+            }
+            if (literal.text.size() >= 4) {
+                secrets.push_back(literal.text);
+            }
             continue;
         }
         if (!literal.text.empty()) {
@@ -357,12 +477,21 @@ std::string RedactMessage(const std::string &message, const FirebirdExecuteBindD
     for (auto &secret : bind.secrets) {
         out = StringUtil::Replace(out, secret, "***");
     }
+    // In any case: Firebird quotes an identifier upper case ("Column unknown").
     for (auto &word : bind.secret_words) {
+        if (word.empty()) {
+            continue;
+        }
+        const auto upper = StringUtil::Upper(out);
+        const auto upper_word = StringUtil::Upper(word);
         std::string replaced;
         size_t pos = 0;
-        for (auto at = out.find(word); at != std::string::npos; at = out.find(word, at + word.size())) {
-            const bool starts = at == 0 || !IsSqlWordChar(out[at - 1]);
-            const bool ends = at + word.size() == out.size() || !IsSqlWordChar(out[at + word.size()]);
+        for (auto at = upper.find(upper_word); at != std::string::npos; at = upper.find(upper_word, at + word.size())) {
+            // A boundary is needed only where the word itself starts or ends
+            // with a word character ("=ab" after "PASSWORD" is still hidden).
+            const bool starts = at == 0 || !IsSqlWordChar(word.front()) || !IsSqlWordChar(out[at - 1]);
+            const bool ends = at + word.size() == out.size() || !IsSqlWordChar(word.back()) ||
+                              !IsSqlWordChar(out[at + word.size()]);
             if (starts && ends) {
                 replaced.append(out, pos, at - pos);
                 replaced += "***";
@@ -492,8 +621,8 @@ unique_ptr<FunctionData> FirebirdExecuteBind(ClientContext &context, TableFuncti
     if (bind->has_source && IsCreateDatabaseStatement(bind->sql)) {
         throw BinderException("%s: CREATE DATABASE takes no source", kFunctionName);
     }
-    // It runs once: a batch_size asked for it would be ignored.
-    if (explicit_batch && bind->batch_size > 0 && IsCreateDatabaseStatement(bind->sql)) {
+    // It runs once: a batch_size given for it, 0 included, has no meaning.
+    if (explicit_batch && IsCreateDatabaseStatement(bind->sql)) {
         throw BinderException("%s: CREATE DATABASE takes no batch_size", kFunctionName);
     }
     if (!explicit_batch) {
