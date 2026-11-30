@@ -924,8 +924,10 @@ Retorna uma linha:
 - **Senhas.** Quando um comando menciona `PASSWORD` (`CREATE USER ...
   PASSWORD '...'`, `EXECUTE STATEMENT ... PASSWORD '...'`, tambem dentro de
   um comando aninhado), o log de queries e as mensagens de erro desta
-  extensao mostram todos os literais dele como `'***'`. Os logs do proprio
-  DuckDB e o cliente ainda veem a chamada como digitada.
+  extensao mostram todos os literais dele como `'***'`, e tambem uma senha
+  escrita sem aspas (`PASSWORD masterkey`, que o Firebird recusa com um erro
+  que a cita). Os logs do proprio DuckDB e o cliente ainda veem a chamada
+  como digitada.
 - **Duas chamadas num comando** (por exemplo com `UNION ALL`) rodam uma
   depois da outra na conexao de escrita da transacao DuckDB. No DuckDB 2.0,
   em autocommit, essa forma e recusada: rode-a entre `BEGIN` e `COMMIT`
@@ -954,11 +956,13 @@ Retorna uma linha:
   STATEMENT` nao e, e nenhum dos dois passos acontece para ele; rode
   `firebird_clear_cache` depois, como para DDL feito fora deste ATTACH.
 - **`CREATE DATABASE`.** Um comando `CREATE DATABASE` (que cita seu
-  proprio servidor, usuario e senha) cria outro banco, fora da transacao
-  deste ATTACH (um `ROLLBACK` o mantem), com o dialeto SQL do ATTACH. Nao
-  aceita `source`. Seus erros nunca citam o comando, e o log de queries o
-  registra como `CREATE DATABASE <statement not logged>`. Uma interrupcao
-  nao o alcanca: como abrir uma conexao, ele espera o servidor.
+  proprio servidor, usuario e senha) cria outro banco, com o dialeto SQL do
+  ATTACH. Ele nao faz parte da transacao DuckDB: o banco existe assim que a
+  chamada retorna, e um `ROLLBACK` nao o remove. O ATTACH precisa ser
+  `READ_WRITE`, como para qualquer escrita. Nao aceita `source`. Seus erros
+  nunca citam o comando nem a senha, e o log de queries o registra como
+  `CREATE DATABASE <statement not logged>`. Uma interrupcao nao o alcanca:
+  como abrir uma conexao, ele espera o servidor.
 - **A escrita fica mesmo se o cliente para de ler, e um comando e tudo ou
   nada.** Um cliente que le a linha com `fetchone()` e fecha a conexao
   mantem a escrita. No DuckDB 1.5 o resultado do comando e materializado,

@@ -47,12 +47,12 @@ UTF8
 statement error
 SELECT * FROM firebird_execute('rw', getvariable('create_sql'));
 ----
-<REGEX>:.*CREATE DATABASE failed.*
+<REGEX>:(?s).*CREATE DATABASE failed.*
 
 statement error
 SELECT * FROM firebird_execute('rw', getvariable('create_sql'));
 ----
-<!REGEX>:.*masterkey.*
+<!REGEX>:(?s).*masterkey.*
 
 # The query log never holds the statement either (it carries a password).
 query II
@@ -69,9 +69,26 @@ CREATE DATABASE takes no source
 statement error
 SELECT * FROM firebird_execute('rw', getvariable('create_sql'), source := 'SELECT 1');
 ----
-<!REGEX>:.*masterkey.*
+<!REGEX>:(?s).*masterkey.*
 
-# It is outside the DuckDB transaction: a ROLLBACK keeps the database.
+# A password written without quotes is no literal, but fbclient refuses the
+# statement with an error that quotes it ("Token unknown").
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD m4sterKey9');
+----
+<REGEX>:(?s).*Token unknown.*
+
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD m4sterKey9');
+----
+<!REGEX>:(?s).*m4sterKey9.*
+
+query I
+SELECT error_message LIKE '%m4sterKey9%' FROM firebird_last_query();
+----
+false
+
+# It is not part of the DuckDB transaction: a ROLLBACK keeps the database.
 statement ok
 SET VARIABLE tx_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
 
@@ -117,3 +134,8 @@ statement error
 SELECT * FROM firebird_execute('ro', getvariable('create_sql'));
 ----
 READ_WRITE
+
+statement error
+SELECT * FROM firebird_execute('ro', getvariable('create_sql'));
+----
+<!REGEX>:(?s).*masterkey.*

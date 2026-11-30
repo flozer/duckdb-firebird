@@ -297,6 +297,23 @@ SELECT error_message LIKE '%s3cret%' FROM firebird_last_query();
 ----
 false
 
+# A password written without quotes is no literal, but Firebird refuses the
+# statement with an error that quotes it ("Token unknown").
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32u');
+----
+<REGEX>:(?s).*Token unknown.*
+
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32u');
+----
+<!REGEX>:(?s).*s3cretWord32u.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32u%', remote_sql LIKE '%s3cretWord32u%' FROM firebird_last_query();
+----
+false	false
+
 # An error that quotes the statement (EXECUTE STATEMENT ... ON EXTERNAL to a
 # database that doesn't exist fails when it runs) shows the literal as '***'.
 statement error

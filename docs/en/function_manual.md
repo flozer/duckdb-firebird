@@ -664,8 +664,9 @@ Returns one row:
 - **Passwords.** When a statement mentions `PASSWORD` (`CREATE USER ...
   PASSWORD '...'`, `EXECUTE STATEMENT ... PASSWORD '...'`, also inside a
   nested statement), this extension's query log and error messages show
-  every string literal of it as `'***'`. DuckDB's own logs and the client
-  still see the call as typed.
+  every string literal of it as `'***'`, and so a password written without
+  quotes (`PASSWORD masterkey`, which Firebird refuses with an error that
+  quotes it). DuckDB's own logs and the client still see the call as typed.
 - **Two calls in one statement** (for example under `UNION ALL`) run one
   after the other on the DuckDB transaction's write connection. On DuckDB
   2.0, in autocommit, this form is refused: run it between `BEGIN` and
@@ -693,12 +694,13 @@ Returns one row:
   so neither step happens for it; run `firebird_clear_cache` after it, as
   for DDL made outside this ATTACH.
 - **`CREATE DATABASE`.** A `CREATE DATABASE` statement (it names its own
-  server, user and password) creates another database, outside this
-  ATTACH's transaction (a `ROLLBACK` keeps it), with the ATTACH's SQL
-  dialect. It takes no `source`. Its errors never quote the statement, and
-  the query log records it as `CREATE DATABASE <statement not logged>`.
-  An interrupt doesn't reach it: like opening a connection, it waits for
-  the server.
+  server, user and password) creates another database, with the ATTACH's
+  SQL dialect. It is not part of the DuckDB transaction: the database
+  exists as soon as the call returns, and a `ROLLBACK` doesn't remove it.
+  The ATTACH must be `READ_WRITE`, as for any write. It takes no `source`.
+  Its errors never quote the statement or its password, and the query log
+  records it as `CREATE DATABASE <statement not logged>`. An interrupt
+  doesn't reach it: like opening a connection, it waits for the server.
 - **The write is kept when the client stops reading, and a statement is
   all or nothing.** A client that reads the one row with `fetchone()` and
   closes still keeps the write. On DuckDB 1.5 the statement's result is

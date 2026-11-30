@@ -167,7 +167,8 @@ bool IsSqlWordChar(char c) {
 // Reads a statement the way Firebird's lexer does for what matters here:
 // comments, quoted identifiers, '...' and q'...' literals. Returns the
 // literals, and in password_word whether the word PASSWORD appears outside
-// them.
+// them. A password written without quotes after that word (the run of
+// non-blank characters up to a ';') is returned as a literal too.
 std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_word) {
     std::vector<SqlLiteral> out;
     password_word = false;
@@ -229,6 +230,25 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
             }
             if (StringUtil::CIEquals(sql.substr(start, i - start), "PASSWORD")) {
                 password_word = true;
+                // A password written without quotes (PASSWORD masterkey) is
+                // no literal, but a parse error quotes it ("Token unknown"):
+                // the next run of non-blank characters is one too.
+                size_t j = i;
+                while (j < n && std::isspace(static_cast<unsigned char>(sql[j]))) {
+                    ++j;
+                }
+                const bool quoted = j < n && (sql[j] == '\'' ||
+                                              ((sql[j] == 'q' || sql[j] == 'Q') && j + 1 < n && sql[j + 1] == '\''));
+                const bool comment = j + 1 < n && ((sql[j] == '-' && sql[j + 1] == '-') ||
+                                                   (sql[j] == '/' && sql[j + 1] == '*'));
+                if (j < n && !quoted && !comment) {
+                    size_t k = j;
+                    while (k < n && !std::isspace(static_cast<unsigned char>(sql[k])) && sql[k] != ';') {
+                        ++k;
+                    }
+                    out.push_back({j, k, sql.substr(j, k - j)});
+                    i = k;
+                }
             }
         } else {
             ++i;
