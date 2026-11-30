@@ -2,8 +2,57 @@
 
 ## [Unreleased]
 
+## [v1.5.0] - 2026-11-30
+
 ### Added
 
+- Opt-in writes to Firebird. Nothing writes unless the ATTACH is opened
+  with DuckDB's `READ_WRITE` option; the default ATTACH stays read-only,
+  and reads keep their own read-only connections and transactions.
+  - `firebird_execute(alias, sql)` runs one Firebird statement (DML, DDL,
+    `EXECUTE PROCEDURE`, `EXECUTE BLOCK`) in the DuckDB transaction's
+    Firebird write transaction, on a second connection pool of the ATTACH
+    (`pool = 'write'` in `firebird_pool_stats()`). In autocommit each call
+    is one Firebird transaction; between `BEGIN` and `COMMIT`, every write
+    of the DuckDB transaction commits or rolls back with it. On DuckDB 2.0
+    in autocommit the call must be the whole statement, so it can't commit
+    before the rest of the statement fails. Session statements
+    (`SET ROLE`, `ALTER SESSION`, ...) are refused, and string literals of
+    statements that mention `PASSWORD` are masked in the query log and in
+    errors.
+  - `firebird_execute(..., source := '<duckdb query>')` runs the statement
+    once per row of a DuckDB query, with the row's values as parameters,
+    each sent in a Firebird type that represents it exactly (no silent
+    truncation). `commit_every := N` commits every N rows;
+    `count_rows := false` skips the record counts.
+  - `INSERT INTO fb.main.T ...` (and `COPY fb.main.T FROM ...`) inserts
+    into a Firebird table through a prepared
+    `INSERT INTO "T" (...) VALUES (?, ...)`: the only SQL the extension
+    writes. `RETURNING`, `DEFAULT VALUES`, `ON CONFLICT`,
+    `INSERT OR REPLACE` and `MERGE` are refused before any row is written;
+    `UPDATE`, `DELETE` and DDL through `fb.main` are not supported (use
+    `firebird_execute`). The first failing row rolls every row back.
+  - Batched writes on Firebird 4+: `SET firebird_write_batch_size = N`, or
+    `batch_size := N` on a call, sends the rows N at a time through
+    Firebird's `IBatch` interface instead of one round trip each (default
+    0: one row at a time). Firebird 3, older client libraries, BLOB
+    parameters and statements that return values run one row at a time;
+    `not_pushed_reasons` says why a batch wasn't used.
+  - `firebird_clear_cache(alias)` forgets an ATTACH's loaded tables, for
+    DDL made outside it; DDL through `firebird_execute` refreshes `fb.main`
+    by itself.
+  - `SET firebird_write_lock_timeout = SECONDS` (default 10) bounds how
+    long a write waits for a row lock held elsewhere.
+  - `SET firebird_pool_session_reset = BOOLEAN` (default `true`): on
+    Firebird 4+, a connection that ran a write transaction or a
+    `firebird_query` gets `ALTER SESSION RESET` before it goes back to the
+    pool, so later queries don't inherit its session state.
+  - `firebird_last_query()` / `firebird_query_log()` gain `operation`
+    (`scan`, `query`, `execute`, `insert`), `write_mode` (`row` or
+    `batch`), `rows_written` and `rows_affected` (25 columns).
+  - Interrupting a write cancels the Firebird request it waits on and
+    rolls the write back; rows an earlier `commit_every` committed stay.
+    Inside `BEGIN`, the transaction stays open until `ROLLBACK`.
 - Interrupting a DuckDB query cancels the Firebird request it waits on
   (`fb_cancel_operation`): a scan or `firebird_query` blocked on a long
   cursor open, a fetch or a scan's setup round trip ends within a fraction
@@ -46,6 +95,10 @@
   `~/.ccache` already exists, so every run ended with "Path Validation
   Error" and rebuilt DuckDB from scratch. `CCACHE_DIR` now points ccache at
   `~/.ccache`, and the build steps print `ccache --show-stats`.
+- Community build: `firebird_secrets.test` needed a Firebird client
+  library, which the community-extensions image doesn't have, and the
+  MinGW build didn't compile `firebird_query`'s statement setup. Both are
+  fixed, so this release builds on every community platform.
 
 ## [v1.4.1] - 2026-11-17
 
