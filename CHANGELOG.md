@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Release assets: the Windows DuckDB v2 package (`-windows-x64-duckdb2.zip`)
+  was stamped for DuckDB v1.5.6 (its build step inherited the workflow's
+  `DUCKDB_VERSION`), so DuckDB v2.0.1 refused to load it, since v1.3.0. The
+  build now targets v2.0.1, a step fails the job if the stamp is wrong, and
+  a manual run with a tag rebuilds that tag's source.
+
 ## [v1.5.0] - 2026-11-30
 
 ### Added

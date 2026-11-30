@@ -28,6 +28,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # A manual run with a tag rebuilds that tag's source.
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
           submodules: recursive
           fetch-depth: 0
 
@@ -98,6 +100,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # A manual run with a tag rebuilds that tag's source.
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
           submodules: recursive
           fetch-depth: 0
 
@@ -207,6 +211,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # A manual run with a tag rebuilds that tag's source.
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
           submodules: recursive
           fetch-depth: 0
 
@@ -274,6 +280,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # A manual run with a tag rebuilds that tag's source.
+          ref: ${{ inputs.tag != '' && inputs.tag || github.ref }}
           submodules: recursive
           fetch-depth: 0
 
@@ -337,6 +345,9 @@ jobs:
         shell: bash
         env:
           GEN: ninja
+          # The workflow-level DUCKDB_VERSION is v1.5.6; without this the
+          # extension's metadata names v1.5.6 and DuckDB v2.0.1 refuses it.
+          DUCKDB_VERSION: v2.0.1
         run: |
           export FB_SDK_ROOT_FWD=$(echo "$FB_SDK_ROOT" | sed 's|\\|/|g')
           # FIREBIRD_DUCKDB_V2=1: the empty OVERRIDE_GIT_DESCRIBE this make
@@ -349,6 +360,15 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item -Path $env:FBCLIENT_DLL -Destination build\release\fbclient.dll -Force
+
+      - name: Check the extension targets DuckDB v2.0.1
+        shell: bash
+        run: |
+          # The metadata footer names the DuckDB version the extension loads
+          # into; a v1.5.6 stamp makes DuckDB v2.0.1 refuse it.
+          f=build/release/extension/firebird/firebird.duckdb_extension
+          tail -c 600 "$f" | tr -c '[:print:]' ' ' | grep -q 'v2\.0\.1' \
+            || { echo "::error::$f is not stamped for DuckDB v2.0.1"; exit 1; }
 
       - name: Package
         shell: cmd
