@@ -11,7 +11,7 @@
   </p>
   <p>
     <a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/badge/license-MIT-green.svg"></a>
-    <a href="https://github.com/flozer/duckdb-firebird/releases/tag/v1.4.1"><img alt="release v1.4.1" src="https://img.shields.io/badge/release-v1.4.1-blue.svg"></a>
+    <a href="https://github.com/flozer/duckdb-firebird/releases/tag/v1.5.0"><img alt="release v1.5.0" src="https://img.shields.io/badge/release-v1.5.0-blue.svg"></a>
     <a href="https://github.com/flozer/duckdb-firebird/actions/workflows/build-linux-fb-matrix.yml"><img alt="linux matrix" src="https://github.com/flozer/duckdb-firebird/actions/workflows/build-linux-fb-matrix.yml/badge.svg"></a>
     <a href="https://github.com/duckdb/community-extensions/pull/1980"><img alt="community extension merged" src="https://img.shields.io/badge/DuckDB%20community-merged-brightgreen.svg"></a>
     <a href="https://duckdb.org/community_extensions/download_metrics"><img alt="total DuckDB Community downloads for firebird" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fflozer%2Fduckdb-firebird%2Fmain%2F.github%2Fbadges%2Fdownloads.json"></a>
@@ -259,9 +259,15 @@ explicitly authorized publication step. The copy in
 mirrors the latest prepared descriptor. Descriptors pin an immutable
 commit SHA in `repo.ref` (catalog convention).
 
-`main` is at **v1.4.1** (see
-[docs/en/release_notes_v1.4.1.md](docs/en/release_notes_v1.4.1.md) and
-[CHANGELOG.md](CHANGELOG.md)). This release adds `partition_by = 'dbkey'`
+`main` is at **v1.5.0** (see
+[docs/en/release_notes_v1.5.0.md](docs/en/release_notes_v1.5.0.md) and
+[CHANGELOG.md](CHANGELOG.md)). This release adds an opt-in write path:
+`ATTACH ... (TYPE firebird, READ_WRITE)` enables `firebird_execute(alias,
+sql)` (once, or once per row of a DuckDB `source` query), `INSERT INTO
+fb.main.T` and batched writes on Firebird 4+; the default ATTACH stays
+read-only. It also adds `firebird_query(alias, sql)` (a Firebird `SELECT` run
+as written) and cancels the Firebird request when a DuckDB query is
+interrupted. v1.4.1 added `partition_by = 'dbkey'`
 (RDB$DB_KEY ranges, so tables without a usable primary key can be
 partitioned), tuning and reporting of Firebird 5.0.3+ inline blobs, and an
 opt-in transaction snapshot that makes every scan of an ATTACH in one DuckDB
