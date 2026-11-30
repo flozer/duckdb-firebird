@@ -763,8 +763,9 @@ Os dois argumentos podem ser qualquer expressao constante, por exemplo
 
 Executa um comando Firebird (DML, DDL, `EXECUTE PROCEDURE`,
 `EXECUTE BLOCK`) num ATTACH aberto com `READ_WRITE`, dentro da transacao de
-escrita Firebird da transacao DuckDB: uma vez, ou uma vez por linha de uma
-query DuckDB (`source`), com os valores da linha como parametros.
+escrita Firebird da transacao DuckDB (exceto `CREATE DATABASE`, veja
+abaixo): uma vez, ou uma vez por linha de uma query DuckDB (`source`), com
+os valores da linha como parametros.
 
 ```sql
 ATTACH 'database=C:/data/erp.fdb;user=APP_WRITER;password=secret'
@@ -945,7 +946,8 @@ Retorna uma linha:
   tem reset de sessao: nele, esse estado fica na conexao do pool, inclusive
   as variaveis de contexto definidas com `RDB$SET_CONTEXT('USER_SESSION',
   ...)`, e as queries seguintes que recebem essa conexao o veem.
-- **DDL.** `CREATE`, `ALTER` e `DROP` rodam como qualquer comando. Depois do
+- **DDL.** `CREATE`, `ALTER` e `DROP` (exceto `CREATE DATABASE`, veja
+  abaixo) rodam como qualquer comando. Depois do
   commit, o ATTACH carrega suas tabelas de novo, e `fb.main` mostra a
   mudanca sem novo ATTACH; um comando preparado tambem a ve (o DuckDB o
   liga de novo a cada execucao). Antes do DDL, o ATTACH fecha suas conexoes
@@ -959,7 +961,9 @@ Retorna uma linha:
   proprio servidor, usuario e senha) cria outro banco, com o dialeto SQL do
   ATTACH. Ele nao faz parte da transacao DuckDB: o banco existe assim que a
   chamada retorna, e um `ROLLBACK` nao o remove. O ATTACH precisa ser
-  `READ_WRITE`, como para qualquer escrita. Nao aceita `source`. Seus erros
+  `READ_WRITE`, como para qualquer escrita. Nao aceita `source` nem
+  `batch_size` (roda uma vez; `SET firebird_write_batch_size` deixa uma nota
+  `batch: ...` em `not_pushed_reasons`). Seus erros
   nunca citam o comando nem a senha, e o log de queries o registra como
   `CREATE DATABASE <statement not logged>`. Uma interrupcao nao o alcanca:
   como abrir uma conexao, ele espera o servidor.

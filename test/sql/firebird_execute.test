@@ -314,6 +314,87 @@ SELECT error_message LIKE '%s3cretWord32u%', remote_sql LIKE '%s3cretWord32u%' F
 ----
 false	false
 
+# The token is read as Firebird's lexer reads it: whatever follows it, and
+# whatever comes between PASSWORD and it.
+
+# followed by a parenthesis
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32v);');
+----
+<!REGEX>:(?s).*s3cretWord32v.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32v%', remote_sql LIKE '%s3cretWord32v%' FROM firebird_last_query();
+----
+false	false
+
+# followed by a line comment
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32w--c' || chr(10));
+----
+<!REGEX>:(?s).*s3cretWord32w.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32w%', remote_sql LIKE '%s3cretWord32w%' FROM firebird_last_query();
+----
+false	false
+
+# followed by a block comment
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32x/*c*/;');
+----
+<!REGEX>:(?s).*s3cretWord32x.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32x%', remote_sql LIKE '%s3cretWord32x%' FROM firebird_last_query();
+----
+false	false
+
+# after a comment
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD /*x*/ s3cretWord32y');
+----
+<!REGEX>:(?s).*s3cretWord32y.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32y%', remote_sql LIKE '%s3cretWord32y%' FROM firebird_last_query();
+----
+false	false
+
+# lowercase, after a tab
+statement error
+SELECT * FROM firebird_execute('rw', 'create user FBX_U32 password' || chr(9) || 's3cretWord32z');
+----
+<!REGEX>:(?s).*s3cretWord32z.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32z%', remote_sql LIKE '%s3cretWord32z%' FROM firebird_last_query();
+----
+false	false
+
+# lowercase, after a newline
+statement error
+SELECT * FROM firebird_execute('rw', 'create user FBX_U32 password' || chr(10) || 's3cretWord32q');
+----
+<!REGEX>:(?s).*s3cretWord32q.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32q%', remote_sql LIKE '%s3cretWord32q%' FROM firebird_last_query();
+----
+false	false
+
+# PASSWORD as a column: what follows it is no password, and the error keeps
+# the statement's operators and keywords.
+statement error
+SELECT * FROM firebird_execute('rw', 'UPDATE FBX_NO_SUCH_32 SET PASSWORD = ''x'' WHERE PASSWORD IS NULL AND ID = 1');
+----
+<REGEX>:(?s).*SET PASSWORD = '\*\*\*' WHERE PASSWORD IS NULL AND ID = 1.*
+
+query I
+SELECT error_message LIKE '%WHERE PASSWORD IS NULL AND ID = 1%' FROM firebird_last_query();
+----
+true
+
 # An error that quotes the statement (EXECUTE STATEMENT ... ON EXTERNAL to a
 # database that doesn't exist fails when it runs) shows the literal as '***'.
 statement error

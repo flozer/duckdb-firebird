@@ -4,7 +4,10 @@
 #
 # FIREBIRD_RW_CREATE_PREFIX is '<server>:<directory>/' as the Firebird server
 # sees it (for example 'localhost/3050:/var/lib/firebird/data/'). Each run
-# creates a database with a new name there.
+# creates four databases with new names there (created_<uuid>.fdb) and
+# leaves them: firebird_execute can't drop one (DROP DATABASE needs an
+# attachment to that database). CI's server is thrown away after the run;
+# on one that stays, remove them by hand.
 
 require firebird
 
@@ -14,6 +17,9 @@ require-env FIREBIRD_RW_CREATE_PREFIX
 
 statement ok
 ATTACH '${FIREBIRD_RW_DB}' AS rw (TYPE firebird, READ_WRITE);
+
+statement ok
+SET firebird_query_log_size = 50;
 
 statement ok
 SET VARIABLE new_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
@@ -54,11 +60,17 @@ SELECT * FROM firebird_execute('rw', getvariable('create_sql'));
 ----
 <!REGEX>:(?s).*masterkey.*
 
-# The query log never holds the statement either (it carries a password).
-query II
-SELECT operation, remote_sql FROM firebird_last_query();
+# The query log never holds the statement either (it carries a password),
+# and the recorded error doesn't quote it.
+query IIII
+SELECT operation, remote_sql, error_message LIKE '%CREATE DATABASE failed%', error_message LIKE '%masterkey%' FROM firebird_last_query();
 ----
-execute	CREATE DATABASE <statement not logged>
+execute	CREATE DATABASE <statement not logged>	true	false
+
+query I
+SELECT count(*) FROM firebird_query_log() WHERE remote_sql LIKE '%masterkey%' OR error_message LIKE '%masterkey%';
+----
+0
 
 # A source would prepare it, and a prepare error quotes the statement.
 statement error
@@ -70,6 +82,18 @@ statement error
 SELECT * FROM firebird_execute('rw', getvariable('create_sql'), source := 'SELECT 1');
 ----
 <!REGEX>:(?s).*masterkey.*
+
+# The words are found as Firebird's lexer finds them, with a comment between.
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE/**/DATABASE ''' || getvariable('new_db') || ''' USER ''SYSDBA'' PASSWORD ''masterkey''', source := 'SELECT 1');
+----
+CREATE DATABASE takes no source
+
+# It runs once: batch_size := is refused.
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'), batch_size := 10);
+----
+CREATE DATABASE takes no batch_size
 
 # A password written without quotes is no literal, but fbclient refuses the
 # statement with an error that quotes it ("Token unknown").
@@ -87,6 +111,38 @@ query I
 SELECT error_message LIKE '%m4sterKey9%' FROM firebird_last_query();
 ----
 false
+
+# Followed by a comment: the token ends where Firebird's lexer ends it.
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD m4ster/*c*/;');
+----
+<!REGEX>:(?s).*m4ster.*
+
+# A choice of its columns (DuckDB 2.0 runs it as the whole statement too),
+# with SET firebird_write_batch_size: no batch, and a note saying so.
+statement ok
+SET VARIABLE p_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
+
+statement ok
+SET firebird_write_batch_size = 100;
+
+query I
+SELECT executions FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('p_db') || ''' USER ''SYSDBA'' PASSWORD ''masterkey''');
+----
+1
+
+query I
+SELECT not_pushed_reasons[1] FROM firebird_last_query();
+----
+batch: CREATE DATABASE runs once, without an attachment
+
+statement ok
+RESET firebird_write_batch_size;
+
+query I
+SELECT count(*) FROM firebird_scan('user=SYSDBA;password=masterkey;database=' || getvariable('p_db'), 'RDB$DATABASE');
+----
+1
 
 # It is not part of the DuckDB transaction: a ROLLBACK keeps the database.
 statement ok
@@ -108,8 +164,9 @@ SELECT count(*) FROM firebird_scan('user=SYSDBA;password=masterkey;database=' ||
 ----
 1
 
-# An ATTACH with dialect 1 (FIREBIRD_RW_DB carries ?charset=UTF8 in CI)
-# creates a dialect-1 database.
+# An ATTACH with dialect 1 creates a dialect-1 database. This appends
+# '&dialect=1', so FIREBIRD_RW_DB must be a URL that already has a query
+# string (CI's ends in '?charset=UTF8').
 statement ok
 ATTACH '${FIREBIRD_RW_DB}&dialect=1' AS rw1 (TYPE firebird, READ_WRITE);
 

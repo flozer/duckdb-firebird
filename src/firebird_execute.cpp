@@ -63,6 +63,8 @@ struct FirebirdExecuteBindData : public TableFunctionData {
     // password literals it hides (see RedactPasswords).
     std::string logged_sql;
     std::vector<std::string> secrets;
+    // Passwords written without quotes, hidden as whole words.
+    std::vector<std::string> secret_words;
     FirebirdAttachHandle attach;
     int64_t lock_timeout_s = 10;
     // DuckDB 2.0: the call is the whole statement (the plan is the call, or
@@ -158,17 +160,61 @@ struct SqlLiteral {
     size_t begin;
     size_t end;
     std::string text;
+    // A password written without quotes: an identifier token, not a literal
+    // (false when not given).
+    bool bare;
 };
 
 bool IsSqlWordChar(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
 }
 
+// From i, past blanks and -- / block comments.
+size_t SkipBlanksAndComments(const std::string &sql, size_t i) {
+    const size_t n = sql.size();
+    while (i < n) {
+        if (std::isspace(static_cast<unsigned char>(sql[i]))) {
+            ++i;
+        } else if (sql[i] == '-' && i + 1 < n && sql[i + 1] == '-') {
+            while (i < n && sql[i] != '\n') {
+                ++i;
+            }
+        } else if (sql[i] == '/' && i + 1 < n && sql[i + 1] == '*') {
+            const auto close = sql.find("*/", i + 2);
+            i = close == std::string::npos ? n : close + 2;
+        } else {
+            break;
+        }
+    }
+    return i;
+}
+
+// Keywords that can follow a column named PASSWORD: a predicate, a clause,
+// or a column definition. Such a word after PASSWORD is not a password.
+bool IsColumnFollower(const std::string &word) {
+    static const char *const kWords[] = {
+        "AND", "AS", "ASC", "ASCENDING", "BETWEEN", "BIGINT", "BINARY", "BLOB", "BOOLEAN", "CHAR",
+        "CHARACTER", "CHECK", "COLLATE", "COMPUTED", "CONSTRAINT", "CONTAINING", "CROSS", "DATE",
+        "DECFLOAT", "DECIMAL", "DEFAULT", "DESC", "DESCENDING", "DO", "DOUBLE", "DROP", "ELSE", "END",
+        "ESCAPE", "FETCH", "FLOAT", "FOR", "FROM", "FULL", "GENERATED", "GROUP", "HAVING", "IDENTITY",
+        "IN", "INNER", "INT", "INT128", "INTEGER", "INTO", "IS", "JOIN", "LEFT", "LIKE", "MATCHING",
+        "NATIONAL", "NATURAL", "NCHAR", "NOT", "NULL", "NULLS", "NUMERIC", "OFFSET", "ON", "OR",
+        "ORDER", "PLAN", "POSITION", "PRIMARY", "REAL", "REFERENCES", "RESTART", "RETURNING", "RIGHT",
+        "ROWS", "SET", "SIMILAR", "SMALLINT", "STARTING", "THEN", "TIME", "TIMESTAMP", "TO", "TYPE",
+        "UNION", "UNIQUE", "USING", "VARBINARY", "VARCHAR", "WHEN", "WHERE", "WINDOW"};
+    for (auto *w : kWords) {
+        if (StringUtil::CIEquals(word, w)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Reads a statement the way Firebird's lexer does for what matters here:
 // comments, quoted identifiers, '...' and q'...' literals. Returns the
 // literals, and in password_word whether the word PASSWORD appears outside
-// them. A password written without quotes after that word (the run of
-// non-blank characters up to a ';') is returned as a literal too.
+// them. A password written without quotes after that word (an identifier
+// token) is returned too, marked bare.
 std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_word) {
     std::vector<SqlLiteral> out;
     password_word = false;
@@ -231,22 +277,23 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
             if (StringUtil::CIEquals(sql.substr(start, i - start), "PASSWORD")) {
                 password_word = true;
                 // A password written without quotes (PASSWORD masterkey) is
-                // no literal, but a parse error quotes it ("Token unknown"):
-                // the next run of non-blank characters is one too.
-                size_t j = i;
-                while (j < n && std::isspace(static_cast<unsigned char>(sql[j]))) {
-                    ++j;
-                }
+                // no literal, but a parse error quotes it ("Token unknown").
+                // Read the next token as Firebird's lexer does: skip blanks
+                // and comments; a quote starts a literal (read below); a
+                // run of identifier characters is the password, unless it is
+                // a keyword that follows a column named PASSWORD
+                // (WHERE PASSWORD IS NULL, PASSWORD VARCHAR(20)).
+                size_t j = SkipBlanksAndComments(sql, i);
                 const bool quoted = j < n && (sql[j] == '\'' ||
                                               ((sql[j] == 'q' || sql[j] == 'Q') && j + 1 < n && sql[j + 1] == '\''));
-                const bool comment = j + 1 < n && ((sql[j] == '-' && sql[j + 1] == '-') ||
-                                                   (sql[j] == '/' && sql[j + 1] == '*'));
-                if (j < n && !quoted && !comment) {
+                if (j < n && !quoted && IsSqlWordChar(sql[j])) {
                     size_t k = j;
-                    while (k < n && !std::isspace(static_cast<unsigned char>(sql[k])) && sql[k] != ';') {
+                    while (k < n && IsSqlWordChar(sql[k])) {
                         ++k;
                     }
-                    out.push_back({j, k, sql.substr(j, k - j)});
+                    if (!IsColumnFollower(sql.substr(j, k - j))) {
+                        out.push_back({j, k, sql.substr(j, k - j), true});
+                    }
                     i = k;
                 }
             }
@@ -263,8 +310,10 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
 // in any of them, nested or not. secrets gets what an error message could
 // quote: each literal as written (quotes included), its text when at least
 // 4 characters long (a nested statement), and the literals of a nested
-// statement that mentions PASSWORD; longest first.
-std::string RedactPasswords(const std::string &sql, std::vector<std::string> &secrets) {
+// statement that mentions PASSWORD; longest first. words gets each password
+// written without quotes, which an error hides only as a whole word.
+std::string RedactPasswords(const std::string &sql, std::vector<std::string> &secrets,
+                            std::vector<std::string> &words) {
     bool password_word;
     const auto literals = ScanSqlLiterals(sql, password_word);
     bool mentioned = password_word;
@@ -282,6 +331,10 @@ std::string RedactPasswords(const std::string &sql, std::vector<std::string> &se
         out.append(sql, last, literal.begin - last);
         out += "'***'";
         last = literal.end;
+        if (literal.bare) {
+            words.push_back(literal.text);
+            continue;
+        }
         if (!literal.text.empty()) {
             secrets.push_back(sql.substr(literal.begin, literal.end - literal.begin));
         }
@@ -289,7 +342,7 @@ std::string RedactPasswords(const std::string &sql, std::vector<std::string> &se
             secrets.push_back(literal.text);
         }
         if (StringUtil::Contains(StringUtil::Upper(literal.text), "PASSWORD")) {
-            RedactPasswords(literal.text, secrets);
+            RedactPasswords(literal.text, secrets, words);
         }
     }
     out.append(sql, last, std::string::npos);
@@ -303,6 +356,21 @@ std::string RedactMessage(const std::string &message, const FirebirdExecuteBindD
     std::string out = StringUtil::Replace(message, bind.sql, bind.logged_sql);
     for (auto &secret : bind.secrets) {
         out = StringUtil::Replace(out, secret, "***");
+    }
+    for (auto &word : bind.secret_words) {
+        std::string replaced;
+        size_t pos = 0;
+        for (auto at = out.find(word); at != std::string::npos; at = out.find(word, at + word.size())) {
+            const bool starts = at == 0 || !IsSqlWordChar(out[at - 1]);
+            const bool ends = at + word.size() == out.size() || !IsSqlWordChar(out[at + word.size()]);
+            if (starts && ends) {
+                replaced.append(out, pos, at - pos);
+                replaced += "***";
+                pos = at + word.size();
+            }
+        }
+        replaced.append(out, pos, std::string::npos);
+        out = std::move(replaced);
     }
     return out;
 }
@@ -362,7 +430,7 @@ unique_ptr<FunctionData> FirebirdExecuteBind(ClientContext &context, TableFuncti
     bool explicit_batch = false;
     bind->alias = input.inputs[0].ToString();
     bind->sql = input.inputs[1].ToString();
-    bind->logged_sql = RedactPasswords(bind->sql, bind->secrets);
+    bind->logged_sql = RedactPasswords(bind->sql, bind->secrets, bind->secret_words);
     for (auto &kv : input.named_parameters) {
 #ifdef FIREBIRD_DUCKDB_V2
         if (kv.second.IsNull()) {
@@ -423,6 +491,10 @@ unique_ptr<FunctionData> FirebirdExecuteBind(ClientContext &context, TableFuncti
     // prepare it, and a prepare error quotes the statement and its password.
     if (bind->has_source && IsCreateDatabaseStatement(bind->sql)) {
         throw BinderException("%s: CREATE DATABASE takes no source", kFunctionName);
+    }
+    // It runs once: a batch_size asked for it would be ignored.
+    if (explicit_batch && bind->batch_size > 0 && IsCreateDatabaseStatement(bind->sql)) {
+        throw BinderException("%s: CREATE DATABASE takes no batch_size", kFunctionName);
     }
     if (!explicit_batch) {
         Value v;
@@ -576,6 +648,10 @@ void FirebirdExecuteFunction(ClientContext &context, TableFunctionInput &data, D
         // below hands its connection back to the write pool (which may close it).
         if (create_db) {
             // Creates another database; this ATTACH's transaction is not involved.
+            if (bind.batch_size > 0) {
+                // From SET firebird_write_batch_size (batch_size := is refused).
+                obs->SetWriteNote("batch: CREATE DATABASE runs once, without an attachment");
+            }
             FirebirdCreateDatabase(bind.sql, bind.attach.dialect);
             executions = 1;
         } else if (!bind.has_source) {
