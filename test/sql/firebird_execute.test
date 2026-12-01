@@ -546,6 +546,75 @@ SELECT lower(error_message) LIKE '%default%', lower(remote_sql) LIKE '%default%'
 ----
 false	false
 
+# A number is one token, as Firebird's lexer reads it (0xAB, 12.e3, 1e5):
+# a user statement quotes it, EXECUTE STATEMENT the token after it.
+
+# EXECUTE STATEMENT, after an exponent
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 1e5abcSec INTO :X; END');
+----
+<!REGEX>:(?si).*abcSec.*
+
+query II
+SELECT upper(error_message) LIKE '%ABCSEC%', upper(remote_sql) LIKE '%ABCSEC%' FROM firebird_last_query();
+----
+false	false
+
+# EXECUTE STATEMENT, after a hex number
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 0xABzzSec INTO :X; END');
+----
+<!REGEX>:(?si).*zzSec.*
+
+query II
+SELECT upper(error_message) LIKE '%ZZSEC%', upper(remote_sql) LIKE '%ZZSEC%' FROM firebird_last_query();
+----
+false	false
+
+# EXECUTE STATEMENT, after a number with a dot and an exponent
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 12.e3qqSec INTO :X; END');
+----
+<!REGEX>:(?si).*qqSec.*
+
+query II
+SELECT upper(error_message) LIKE '%QQSEC%', upper(remote_sql) LIKE '%QQSEC%' FROM firebird_last_query();
+----
+false	false
+
+# a user statement quotes the number itself
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD 1e5abcSec');
+----
+<!REGEX>:(?s).*1e5.*
+
+query II
+SELECT error_message LIKE '%1e5%', remote_sql LIKE '%1e5%' FROM firebird_last_query();
+----
+false	false
+
+# a hex number
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD 0xABzzSec');
+----
+<!REGEX>:(?s).*0xAB.*
+
+query II
+SELECT error_message LIKE '%0xAB%', remote_sql LIKE '%0xAB%' FROM firebird_last_query();
+----
+false	false
+
+# a leading $, which no identifier starts with: Firebird quotes it alone
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD $abcSec');
+----
+<!REGEX>:(?s).*abcSec.*
+
+query II
+SELECT contains(error_message, chr(10) || '$' || chr(10)), remote_sql LIKE '%abcSec%' FROM firebird_last_query();
+----
+false	false
+
 # PASSWORD as a column: what follows it is no password, and the error keeps
 # the statement's operators and keywords.
 statement error

@@ -275,9 +275,10 @@ size_t BarePasswordEnd(const std::string &sql, size_t j) {
 // run itself, and every token Firebird's lexer reads in it. A user statement
 // fails at the first one ("Token unknown"); in EXECUTE STATEMENT, PASSWORD
 // takes an expression, which can fail at any later one ("Column unknown").
-// Tokens: a run of digits, a run of ASCII identifier characters, one
-// non-ASCII character (also its first byte alone), the "..." token and its
-// text.
+// Tokens: a number as Firebird reads it (0xAB; 12, 12.5, .5, 12.e3, 1E+5),
+// a run of ASCII identifier characters starting with a letter or '_', a
+// '$' (no identifier starts with it), one non-ASCII character (also its
+// first byte alone), the "..." token and its text.
 std::vector<std::string> BarePasswordTokens(const std::string &sql, size_t j, size_t k) {
     std::vector<std::string> tokens {sql.substr(j, k - j)};
     if (sql[j] == '"') {
@@ -287,14 +288,36 @@ std::vector<std::string> BarePasswordTokens(const std::string &sql, size_t j, si
         return tokens;
     }
     auto ascii_word = [](unsigned char c) { return c < 0x80 && IsSqlWordChar(static_cast<char>(c)); };
+    auto digit = [&](size_t at) { return at < k && std::isdigit(static_cast<unsigned char>(sql[at])); };
     size_t e = j;
     while (e < k) {
         const auto u = static_cast<unsigned char>(sql[e]);
         const size_t start = e;
-        if (std::isdigit(u)) {
-            while (e < k && std::isdigit(static_cast<unsigned char>(sql[e]))) {
+        if (u == '0' && e + 2 < k && (sql[e + 1] == 'x' || sql[e + 1] == 'X') &&
+            std::isxdigit(static_cast<unsigned char>(sql[e + 2]))) {
+            for (e += 2; e < k && std::isxdigit(static_cast<unsigned char>(sql[e])); ++e) {
+            }
+        } else if (digit(e) || (u == '.' && digit(e + 1))) {
+            while (digit(e)) {
                 ++e;
             }
+            if (e < k && sql[e] == '.') {
+                for (++e; digit(e); ++e) {
+                }
+            }
+            // An exponent only with its digits: 1e5, 1E+5 (1ex is 1 and ex).
+            if (e < k && (sql[e] == 'e' || sql[e] == 'E')) {
+                size_t x = e + 1;
+                if (x < k && (sql[x] == '+' || sql[x] == '-')) {
+                    ++x;
+                }
+                if (digit(x)) {
+                    for (e = x; digit(e); ++e) {
+                    }
+                }
+            }
+        } else if (u == '$') {
+            ++e;
         } else if (ascii_word(u)) {
             while (e < k && ascii_word(static_cast<unsigned char>(sql[e]))) {
                 ++e;
