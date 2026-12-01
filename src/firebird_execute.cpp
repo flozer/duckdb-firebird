@@ -272,30 +272,44 @@ size_t BarePasswordEnd(const std::string &sql, size_t j) {
 }
 
 // What an error can quote of a password written without quotes, at j..k: the
-// run itself, and the token Firebird's lexer reads at its start ("Token
-// unknown"): a run of digits, one non-ASCII character (also its first byte
-// alone), a run of ASCII identifier characters, or the "..." token.
+// run itself, and every token Firebird's lexer reads in it. A user statement
+// fails at the first one ("Token unknown"); in EXECUTE STATEMENT, PASSWORD
+// takes an expression, which can fail at any later one ("Column unknown").
+// Tokens: a run of digits, a run of ASCII identifier characters, one
+// non-ASCII character (also its first byte alone), the "..." token and its
+// text.
 std::vector<std::string> BarePasswordTokens(const std::string &sql, size_t j, size_t k) {
     std::vector<std::string> tokens {sql.substr(j, k - j)};
-    const auto u = static_cast<unsigned char>(sql[j]);
-    size_t e = j;
-    if (std::isdigit(u)) {
-        while (e < k && std::isdigit(static_cast<unsigned char>(sql[e]))) {
-            ++e;
+    if (sql[j] == '"') {
+        if (k - j > 2) {
+            tokens.push_back(sql.substr(j + 1, k - j - 2));
         }
-    } else if (u >= 0xC0) {
-        tokens.push_back(sql.substr(j, 1));
-        for (++e; e < k && (static_cast<unsigned char>(sql[e]) & 0xC0) == 0x80; ++e) {
-        }
-    } else if (std::isalpha(u) || u == '_' || u == '$') {
-        while (e < k && static_cast<unsigned char>(sql[e]) < 0x80 && IsSqlWordChar(sql[e])) {
-            ++e;
-        }
-    } else if (u == '"' && k - j > 2) {
-        tokens.push_back(sql.substr(j + 1, k - j - 2));
+        return tokens;
     }
-    if (e > j && e < k) {
-        tokens.push_back(sql.substr(j, e - j));
+    auto ascii_word = [](unsigned char c) { return c < 0x80 && IsSqlWordChar(static_cast<char>(c)); };
+    size_t e = j;
+    while (e < k) {
+        const auto u = static_cast<unsigned char>(sql[e]);
+        const size_t start = e;
+        if (std::isdigit(u)) {
+            while (e < k && std::isdigit(static_cast<unsigned char>(sql[e]))) {
+                ++e;
+            }
+        } else if (ascii_word(u)) {
+            while (e < k && ascii_word(static_cast<unsigned char>(sql[e]))) {
+                ++e;
+            }
+        } else if (u >= 0xC0) {
+            tokens.push_back(sql.substr(e, 1));
+            for (++e; e < k && (static_cast<unsigned char>(sql[e]) & 0xC0) == 0x80; ++e) {
+            }
+        } else {
+            ++e;
+            continue;
+        }
+        if (e - start < k - j) {
+            tokens.push_back(sql.substr(start, e - start));
+        }
     }
     return tokens;
 }
@@ -309,11 +323,11 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
     std::vector<SqlLiteral> out;
     password_word = false;
     const size_t n = sql.size();
-    // In a user or database statement, and after EXECUTE STATEMENT ... AS
-    // USER (until the next ';'), the word after PASSWORD is the password.
+    // In a user or database statement, and after EXECUTE STATEMENT (until
+    // the next ';': its options come in any order, AS USER can be left out),
+    // what follows PASSWORD is the password.
     const bool password_statement = IsPasswordStatement(sql);
     bool exec_statement = false;
-    bool exec_user = false;
     std::string previous_word;
     size_t i = 0;
     while (i < n) {
@@ -373,8 +387,6 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
             const auto word = StringUtil::Upper(sql.substr(start, i - start));
             if (word == "STATEMENT" && previous_word == "EXECUTE") {
                 exec_statement = true;
-            } else if (word == "USER" && exec_statement) {
-                exec_user = true;
             }
             previous_word = word;
             if (word == "PASSWORD") {
@@ -391,7 +403,7 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
                 const bool quoted = j < n && (sql[j] == '\'' ||
                                               ((sql[j] == 'q' || sql[j] == 'Q') && j + 1 < n && sql[j + 1] == '\''));
                 if (j < n && !quoted && sql[j] != ';') {
-                    const bool always = password_statement || exec_user;
+                    const bool always = password_statement || exec_statement;
                     size_t w = j;
                     while (w < n && IsSqlWordChar(sql[w])) {
                         ++w;
@@ -408,7 +420,6 @@ std::vector<SqlLiteral> ScanSqlLiterals(const std::string &sql, bool &password_w
         } else {
             if (c == ';') {
                 exec_statement = false;
-                exec_user = false;
             }
             if (!std::isspace(static_cast<unsigned char>(c))) {
                 previous_word.clear();

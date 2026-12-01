@@ -928,7 +928,7 @@ Retorna uma linha:
   extensao mostram todos os literais dele como `'***'`, e tambem uma senha
   escrita sem aspas (`PASSWORD masterkey`, que o Firebird recusa com um erro
   que a cita). Em `CREATE USER`, `ALTER USER`, `CREATE DATABASE` e
-  `EXECUTE STATEMENT ... AS USER ... PASSWORD`, ela e tudo o que vem depois
+  `EXECUTE STATEMENT` (ate o seu `;`), ela e tudo o que vem depois
   de `PASSWORD` ate um espaco, um `;` ou um comentario. Nos demais comandos
   `PASSWORD` pode ser uma coluna, entao so uma palavra que a segue e senha,
   a menos que seja uma palavra-chave (`WHERE PASSWORD IS NULL` fica como

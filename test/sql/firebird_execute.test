@@ -487,6 +487,65 @@ SELECT upper(error_message) LIKE '%S3CRETWORD32E%', upper(remote_sql) LIKE '%S3C
 ----
 false	false
 
+# In EXECUTE STATEMENT, PASSWORD takes an expression, so Firebird can fail
+# at a later token of it: every token is hidden in errors.
+
+# digits, then a name: Firebird quotes the name
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 1qazWord32 INTO :X; END');
+----
+<!REGEX>:(?si).*qazWord32.*
+
+query II
+SELECT upper(error_message) LIKE '%QAZWORD32%', upper(remote_sql) LIKE '%QAZWORD32%' FROM firebird_last_query();
+----
+false	false
+
+# an expression: Firebird quotes its second name upper case
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD x+s3cretTail32 INTO :X; END');
+----
+<!REGEX>:(?si).*s3cretTail32.*
+
+query II
+SELECT upper(error_message) LIKE '%S3CRETTAIL32%', upper(remote_sql) LIKE '%S3CRETTAIL32%' FROM firebird_last_query();
+----
+false	false
+
+# a non-ASCII character after a name: Firebird quotes its first byte alone,
+# and the record stays readable
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD abé9Word32 INTO :X; END');
+----
+<!REGEX>:(?s).*9Word32.*
+
+query III
+SELECT error_message LIKE '%9Word32%', remote_sql LIKE '%9Word32%', error_message LIKE '%é%' FROM firebird_last_query();
+----
+false	false	false
+
+# the options in any order: PASSWORD before AS USER
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' PASSWORD default AS USER ''SYSDBA'' INTO :X; END');
+----
+<!REGEX>:(?si).*default.*
+
+query II
+SELECT lower(error_message) LIKE '%default%', lower(remote_sql) LIKE '%default%' FROM firebird_last_query();
+----
+false	false
+
+# without AS USER
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' PASSWORD default INTO :X; END');
+----
+<!REGEX>:(?si).*default.*
+
+query II
+SELECT lower(error_message) LIKE '%default%', lower(remote_sql) LIKE '%default%' FROM firebird_last_query();
+----
+false	false
+
 # PASSWORD as a column: what follows it is no password, and the error keeps
 # the statement's operators and keywords.
 statement error
