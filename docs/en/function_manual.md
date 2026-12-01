@@ -509,8 +509,9 @@ Both arguments may be any constant expression, for example
 
 Runs one Firebird statement (DML, DDL, `EXECUTE PROCEDURE`,
 `EXECUTE BLOCK`) on an ATTACH opened with `READ_WRITE`, inside the DuckDB
-transaction's Firebird write transaction: once, or once per row of a
-DuckDB query (`source`), with that row's values as its parameters.
+transaction's Firebird write transaction (except `CREATE DATABASE`, see
+below): once, or once per row of a DuckDB query (`source`), with that
+row's values as its parameters.
 
 ```sql
 ATTACH 'database=C:/data/erp.fdb;user=APP_WRITER;password=secret'
@@ -664,8 +665,14 @@ Returns one row:
 - **Passwords.** When a statement mentions `PASSWORD` (`CREATE USER ...
   PASSWORD '...'`, `EXECUTE STATEMENT ... PASSWORD '...'`, also inside a
   nested statement), this extension's query log and error messages show
-  every string literal of it as `'***'`. DuckDB's own logs and the client
-  still see the call as typed.
+  every string literal of it as `'***'`, and also a password written without
+  quotes (`PASSWORD masterkey`, which Firebird refuses with an error that
+  quotes it). In `CREATE USER`, `ALTER USER`, `CREATE DATABASE` and
+  `EXECUTE STATEMENT` (up to its `;`), that is everything after
+  `PASSWORD` up to a blank, a `;` or a comment. Elsewhere `PASSWORD` can be
+  a column, so only a word that follows it is, unless it is a keyword
+  (`WHERE PASSWORD IS NULL` stays as written). DuckDB's own logs and the
+  client still see the call as typed.
 - **Two calls in one statement** (for example under `UNION ALL`) run one
   after the other on the DuckDB transaction's write connection. On DuckDB
   2.0, in autocommit, this form is refused: run it between `BEGIN` and
@@ -682,7 +689,8 @@ Returns one row:
   no session reset: there, such state stays with the pooled connection,
   context variables set with `RDB$SET_CONTEXT('USER_SESSION', ...)`
   included, and later queries that get that connection see it.
-- **DDL.** `CREATE`, `ALTER` and `DROP` run like any statement. Once the
+- **DDL.** `CREATE`, `ALTER` and `DROP` (except `CREATE DATABASE`, see
+  below) run like any statement. Once the
   transaction commits, the ATTACH loads its tables again, so `fb.main`
   shows the change without a new ATTACH; a prepared statement sees it too
   (DuckDB binds it again on every execution). Before DDL, the ATTACH closes its
@@ -692,6 +700,15 @@ Returns one row:
   own type: DDL run through `EXECUTE BLOCK` or `EXECUTE STATEMENT` is not,
   so neither step happens for it; run `firebird_clear_cache` after it, as
   for DDL made outside this ATTACH.
+- **`CREATE DATABASE`.** A `CREATE DATABASE` statement (it names its own
+  server, user and password) creates another database, with the ATTACH's
+  SQL dialect. It is not part of the DuckDB transaction: the database
+  exists as soon as the call returns, and a `ROLLBACK` doesn't remove it.
+  The ATTACH must be `READ_WRITE`, as for any write. It takes no `source`
+  and no `batch_size` (it runs once; `SET firebird_write_batch_size` leaves
+  a `batch: ...` note in `not_pushed_reasons`). Its errors never quote the statement or its password, and the query log
+  records it as `CREATE DATABASE <statement not logged>`. An interrupt
+  doesn't reach it: like opening a connection, it waits for the server.
 - **The write is kept when the client stops reading, and a statement is
   all or nothing.** A client that reads the one row with `fetchone()` and
   closes still keeps the write. On DuckDB 1.5 the statement's result is

@@ -269,7 +269,9 @@ its read-only transaction.
   `RollbackTransaction`. Autocommit gives one Firebird transaction per
   statement; `BEGIN ... COMMIT` gives one for all its writes.
 - **`firebird_execute`** (`firebird_execute.cpp`) prepares the statement
-  on the write connection, refuses transaction control, runs it (reading
+  on the write connection (except `CREATE DATABASE`, which it runs with
+  `isc_dsql_execute_immediate` and no attachment, outside the write
+  transaction), refuses transaction control, runs it (reading
   and discarding the rows of a statement that returns rows) and reads the
   record counts with `isc_dsql_sql_info` (`isc_info_sql_records`). With
   `source`, it runs the DuckDB query on its own `Connection`, reads it as

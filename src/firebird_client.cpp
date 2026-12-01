@@ -1045,6 +1045,58 @@ std::string FirebirdStatusText(const ISC_STATUS *status) {
     return StatusText(status);
 }
 
+bool IsCreateDatabaseStatement(const std::string &sql) {
+    size_t i = 0;
+    const size_t n = sql.size();
+    // Skip whitespace and comments, as Firebird's lexer does between words.
+    auto skip = [&]() {
+        while (i < n) {
+            if (std::isspace(static_cast<unsigned char>(sql[i]))) {
+                ++i;
+            } else if (sql.compare(i, 2, "--") == 0) {
+                while (i < n && sql[i] != '\n') ++i;
+            } else if (sql.compare(i, 2, "/*") == 0) {
+                auto end = sql.find("*/", i + 2);
+                i = end == std::string::npos ? n : end + 2;
+            } else {
+                break;
+            }
+        }
+    };
+    // A word ends at the first character that can't continue an identifier.
+    auto word = [&](const char *w) {
+        skip();
+        const size_t len = std::strlen(w);
+        if (i + len > n) return false;
+        for (size_t k = 0; k < len; ++k) {
+            if (std::toupper(static_cast<unsigned char>(sql[i + k])) != w[k]) return false;
+        }
+        if (i + len < n) {
+            const unsigned char next = static_cast<unsigned char>(sql[i + len]);
+            if (std::isalnum(next) || next == '_' || next == '$') return false;
+        }
+        i += len;
+        return true;
+    };
+    return word("CREATE") && word("DATABASE");
+}
+
+void FirebirdCreateDatabase(const std::string &sql, int dialect) {
+    isc_db_handle db = 0;
+    isc_tr_handle tr = 0;
+    ISC_STATUS status[20] = {};
+    isc_dsql_execute_immediate(status, &db, &tr, 0, sql.c_str(), static_cast<unsigned short>(dialect),
+                               nullptr);
+    // The statement carries the password: never quote it.
+    if (status[0] == 1 && status[1] != 0) {
+        throw IOException("CREATE DATABASE failed: " + StatusText(status));
+    }
+    if (db) {
+        ISC_STATUS detach_status[20] = {};
+        isc_detach_database(detach_status, &db);
+    }
+}
+
 std::unique_ptr<FirebirdStatement> FirebirdConnection::OpenCursor(const std::string &sql) {
     return make_uniq<FirebirdStatement>(*this, sql);
 }

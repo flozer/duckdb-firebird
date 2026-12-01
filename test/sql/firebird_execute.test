@@ -297,6 +297,336 @@ SELECT error_message LIKE '%s3cret%' FROM firebird_last_query();
 ----
 false
 
+# A password written without quotes is no literal, but Firebird refuses the
+# statement with an error that quotes it ("Token unknown").
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32u');
+----
+<REGEX>:(?s).*Token unknown.*
+
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32u');
+----
+<!REGEX>:(?s).*s3cretWord32u.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32u%', remote_sql LIKE '%s3cretWord32u%' FROM firebird_last_query();
+----
+false	false
+
+# The token is read as Firebird's lexer reads it: whatever follows it, and
+# whatever comes between PASSWORD and it.
+
+# followed by a parenthesis
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32v);');
+----
+<!REGEX>:(?s).*s3cretWord32v.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32v%', remote_sql LIKE '%s3cretWord32v%' FROM firebird_last_query();
+----
+false	false
+
+# followed by a line comment
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32w--c' || chr(10));
+----
+<!REGEX>:(?s).*s3cretWord32w.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32w%', remote_sql LIKE '%s3cretWord32w%' FROM firebird_last_query();
+----
+false	false
+
+# followed by a block comment
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD s3cretWord32x/*c*/;');
+----
+<!REGEX>:(?s).*s3cretWord32x.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32x%', remote_sql LIKE '%s3cretWord32x%' FROM firebird_last_query();
+----
+false	false
+
+# after a comment
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD /*x*/ s3cretWord32y');
+----
+<!REGEX>:(?s).*s3cretWord32y.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32y%', remote_sql LIKE '%s3cretWord32y%' FROM firebird_last_query();
+----
+false	false
+
+# lowercase, after a tab
+statement error
+SELECT * FROM firebird_execute('rw', 'create user FBX_U32 password' || chr(9) || 's3cretWord32z');
+----
+<!REGEX>:(?s).*s3cretWord32z.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32z%', remote_sql LIKE '%s3cretWord32z%' FROM firebird_last_query();
+----
+false	false
+
+# lowercase, after a newline
+statement error
+SELECT * FROM firebird_execute('rw', 'create user FBX_U32 password' || chr(10) || 's3cretWord32q');
+----
+<!REGEX>:(?s).*s3cretWord32q.*
+
+query II
+SELECT error_message LIKE '%s3cretWord32q%', remote_sql LIKE '%s3cretWord32q%' FROM firebird_last_query();
+----
+false	false
+
+# In a user statement, whatever follows PASSWORD is the password: the log
+# hides the whole run up to a blank, ';' or a comment, and an error also the
+# token Firebird quotes of it ("Token unknown"). A prepare error quotes the
+# statement too, so the raised error is checked as well as the record.
+
+# a character that ends Firebird's identifier: Firebird quotes "p"
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD p@ssw0rd32');
+----
+<!REGEX>:(?s).*ssw0rd32.*
+
+query III
+SELECT error_message LIKE '%ssw0rd32%', remote_sql LIKE '%ssw0rd32%', contains(error_message, chr(10) || 'p' || chr(10)) FROM firebird_last_query();
+----
+false	false	false
+
+# not a word character first: Firebird quotes "=" / "("
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD=eqWord32');
+----
+<!REGEX>:(?s).*eqWord32.*
+
+query II
+SELECT error_message LIKE '%eqWord32%', remote_sql LIKE '%eqWord32%' FROM firebird_last_query();
+----
+false	false
+
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD(parWord32');
+----
+<!REGEX>:(?s).*parWord32.*
+
+query II
+SELECT error_message LIKE '%parWord32%', remote_sql LIKE '%parWord32%' FROM firebird_last_query();
+----
+false	false
+
+# a "..." token: Firebird quotes it with its quotes
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD "dqWord32"');
+----
+<!REGEX>:(?s).*dqWord32.*
+
+query II
+SELECT error_message LIKE '%dqWord32%', remote_sql LIKE '%dqWord32%' FROM firebird_last_query();
+----
+false	false
+
+# a non-ASCII first character: Firebird quotes its first byte alone, which
+# is no valid UTF-8 (firebird_last_query() would fail on it)
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD é9xWord32');
+----
+<!REGEX>:(?s).*9xWord32.*
+
+query III
+SELECT error_message LIKE '%9xWord32%', remote_sql LIKE '%9xWord32%', error_message LIKE '%é%' FROM firebird_last_query();
+----
+false	false	false
+
+# a keyword that can follow a column elsewhere: here it is the password
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD default');
+----
+<!REGEX>:(?si).*default.*
+
+query II
+SELECT lower(error_message) LIKE '%default%', lower(remote_sql) LIKE '%default%' FROM firebird_last_query();
+----
+false	false
+
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD null');
+----
+<!REGEX>:(?si).*null.*
+
+query II
+SELECT lower(error_message) LIKE '%null%', lower(remote_sql) LIKE '%null%' FROM firebird_last_query();
+----
+false	false
+
+# a digit first: Firebird quotes the digits ("123")
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD 123abc32');
+----
+<!REGEX>:(?s).*123.*
+
+query II
+SELECT error_message LIKE '%123%', remote_sql LIKE '%123abc32%' FROM firebird_last_query();
+----
+false	false
+
+# EXECUTE STATEMENT ... AS USER ... PASSWORD: Firebird quotes an unknown
+# name upper case ("Column unknown")
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD s3cretWord32e INTO :X; END');
+----
+<!REGEX>:(?si).*s3cretWord32e.*
+
+query II
+SELECT upper(error_message) LIKE '%S3CRETWORD32E%', upper(remote_sql) LIKE '%S3CRETWORD32E%' FROM firebird_last_query();
+----
+false	false
+
+# In EXECUTE STATEMENT, PASSWORD takes an expression, so Firebird can fail
+# at a later token of it: every token is hidden in errors.
+
+# digits, then a name: Firebird quotes the name
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 1qazWord32 INTO :X; END');
+----
+<!REGEX>:(?si).*qazWord32.*
+
+query II
+SELECT upper(error_message) LIKE '%QAZWORD32%', upper(remote_sql) LIKE '%QAZWORD32%' FROM firebird_last_query();
+----
+false	false
+
+# an expression: Firebird quotes its second name upper case
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD x+s3cretTail32 INTO :X; END');
+----
+<!REGEX>:(?si).*s3cretTail32.*
+
+query II
+SELECT upper(error_message) LIKE '%S3CRETTAIL32%', upper(remote_sql) LIKE '%S3CRETTAIL32%' FROM firebird_last_query();
+----
+false	false
+
+# a non-ASCII character after a name: Firebird quotes its first byte alone,
+# and the record stays readable
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD abé9Word32 INTO :X; END');
+----
+<!REGEX>:(?s).*9Word32.*
+
+query III
+SELECT error_message LIKE '%9Word32%', remote_sql LIKE '%9Word32%', error_message LIKE '%é%' FROM firebird_last_query();
+----
+false	false	false
+
+# the options in any order: PASSWORD before AS USER
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' PASSWORD default AS USER ''SYSDBA'' INTO :X; END');
+----
+<!REGEX>:(?si).*default.*
+
+query II
+SELECT lower(error_message) LIKE '%default%', lower(remote_sql) LIKE '%default%' FROM firebird_last_query();
+----
+false	false
+
+# without AS USER
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' PASSWORD default INTO :X; END');
+----
+<!REGEX>:(?si).*default.*
+
+query II
+SELECT lower(error_message) LIKE '%default%', lower(remote_sql) LIKE '%default%' FROM firebird_last_query();
+----
+false	false
+
+# A number is one token, as Firebird's lexer reads it (0xAB, 12.e3, 1e5):
+# a user statement quotes it, EXECUTE STATEMENT the token after it.
+
+# EXECUTE STATEMENT, after an exponent
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 1e5abcSec INTO :X; END');
+----
+<!REGEX>:(?si).*abcSec.*
+
+query II
+SELECT upper(error_message) LIKE '%ABCSEC%', upper(remote_sql) LIKE '%ABCSEC%' FROM firebird_last_query();
+----
+false	false
+
+# EXECUTE STATEMENT, after a hex number
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 0xABzzSec INTO :X; END');
+----
+<!REGEX>:(?si).*zzSec.*
+
+query II
+SELECT upper(error_message) LIKE '%ZZSEC%', upper(remote_sql) LIKE '%ZZSEC%' FROM firebird_last_query();
+----
+false	false
+
+# EXECUTE STATEMENT, after a number with a dot and an exponent
+statement error
+SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS DECLARE X INTEGER; BEGIN IF (1=0) THEN EXECUTE STATEMENT ''SELECT 1 FROM RDB$DATABASE'' ON EXTERNAL ''localhost:/no/such/fbx_t32.fdb'' AS USER ''SYSDBA'' PASSWORD 12.e3qqSec INTO :X; END');
+----
+<!REGEX>:(?si).*qqSec.*
+
+query II
+SELECT upper(error_message) LIKE '%QQSEC%', upper(remote_sql) LIKE '%QQSEC%' FROM firebird_last_query();
+----
+false	false
+
+# a user statement quotes the number itself
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD 1e5abcSec');
+----
+<!REGEX>:(?s).*1e5.*
+
+query II
+SELECT error_message LIKE '%1e5%', remote_sql LIKE '%1e5%' FROM firebird_last_query();
+----
+false	false
+
+# a hex number
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD 0xABzzSec');
+----
+<!REGEX>:(?s).*0xAB.*
+
+query II
+SELECT error_message LIKE '%0xAB%', remote_sql LIKE '%0xAB%' FROM firebird_last_query();
+----
+false	false
+
+# a leading $, which no identifier starts with: Firebird quotes it alone
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE USER FBX_U32 PASSWORD $abcSec');
+----
+<!REGEX>:(?s).*abcSec.*
+
+query II
+SELECT contains(error_message, chr(10) || '$' || chr(10)), remote_sql LIKE '%abcSec%' FROM firebird_last_query();
+----
+false	false
+
+# PASSWORD as a column: what follows it is no password, and the error keeps
+# the statement's operators and keywords.
+statement error
+SELECT * FROM firebird_execute('rw', 'UPDATE FBX_NO_SUCH_32 SET PASSWORD = ''x'' WHERE PASSWORD IS NULL AND ID = 1');
+----
+<REGEX>:(?s).*SET PASSWORD = '\*\*\*' WHERE PASSWORD IS NULL AND ID = 1.*
+
+query I
+SELECT error_message LIKE '%WHERE PASSWORD IS NULL AND ID = 1%' FROM firebird_last_query();
+----
+true
+
 # An error that quotes the statement (EXECUTE STATEMENT ... ON EXTERNAL to a
 # database that doesn't exist fails when it runs) shows the literal as '***'.
 statement error

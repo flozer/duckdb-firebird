@@ -1,0 +1,215 @@
+# name: test/sql/firebird_execute_create_db.test
+# description: CREATE DATABASE through firebird_execute
+# group: [firebird]
+#
+# FIREBIRD_RW_CREATE_PREFIX is '<server>:<directory>/' as the Firebird server
+# sees it (for example 'localhost/3050:/var/lib/firebird/data/'). Each run
+# creates four databases with new names there (created_<uuid>.fdb) and
+# leaves them: firebird_execute can't drop one (DROP DATABASE needs an
+# attachment to that database). CI's server is thrown away after the run;
+# on one that stays, remove them by hand.
+
+require firebird
+
+require-env FIREBIRD_RW_DB
+
+require-env FIREBIRD_RW_CREATE_PREFIX
+
+statement ok
+ATTACH '${FIREBIRD_RW_DB}' AS rw (TYPE firebird, READ_WRITE);
+
+statement ok
+SET firebird_query_log_size = 50;
+
+statement ok
+SET VARIABLE new_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
+
+statement ok
+SET VARIABLE create_sql = 'CREATE DATABASE ''' || getvariable('new_db') ||
+    ''' USER ''SYSDBA'' PASSWORD ''masterkey'' PAGE_SIZE 8192 DEFAULT CHARACTER SET UTF8';
+
+query II
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'));
+----
+0	1
+
+# The new database, with the ATTACH's dialect (3) and the statement's page
+# size and character set.
+statement ok
+SET VARIABLE new_cs = 'user=SYSDBA;password=masterkey;database=' || getvariable('new_db');
+
+query II
+SELECT "MON$SQL_DIALECT"::INTEGER, "MON$PAGE_SIZE"::INTEGER FROM firebird_scan(getvariable('new_cs'), 'MON$DATABASE');
+----
+3	8192
+
+query I
+SELECT trim("RDB$CHARACTER_SET_NAME") FROM firebird_scan(getvariable('new_cs'), 'RDB$DATABASE');
+----
+UTF8
+
+# It exists now: creating it again fails, and the error does not quote the
+# statement (it carries the password).
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'));
+----
+<REGEX>:(?s).*CREATE DATABASE failed.*
+
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'));
+----
+<!REGEX>:(?s).*masterkey.*
+
+# The query log never holds the statement either (it carries a password),
+# and the recorded error doesn't quote it.
+query IIII
+SELECT operation, remote_sql, error_message LIKE '%CREATE DATABASE failed%', error_message LIKE '%masterkey%' FROM firebird_last_query();
+----
+execute	CREATE DATABASE <statement not logged>	true	false
+
+query I
+SELECT count(*) FROM firebird_query_log() WHERE remote_sql LIKE '%masterkey%' OR error_message LIKE '%masterkey%';
+----
+0
+
+# A source would prepare it, and a prepare error quotes the statement.
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'), source := 'SELECT 1');
+----
+CREATE DATABASE takes no source
+
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'), source := 'SELECT 1');
+----
+<!REGEX>:(?s).*masterkey.*
+
+# The words are found as Firebird's lexer finds them, with a comment between.
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE/**/DATABASE ''' || getvariable('new_db') || ''' USER ''SYSDBA'' PASSWORD ''masterkey''', source := 'SELECT 1');
+----
+CREATE DATABASE takes no source
+
+# It runs once: batch_size := is refused, 0 included.
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'), batch_size := 10);
+----
+CREATE DATABASE takes no batch_size
+
+statement error
+SELECT * FROM firebird_execute('rw', getvariable('create_sql'), batch_size := 0);
+----
+CREATE DATABASE takes no batch_size
+
+# A password written without quotes is no literal, but fbclient refuses the
+# statement with an error that quotes it ("Token unknown").
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD m4sterKey9');
+----
+<REGEX>:(?s).*Token unknown.*
+
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD m4sterKey9');
+----
+<!REGEX>:(?s).*m4sterKey9.*
+
+query I
+SELECT error_message LIKE '%m4sterKey9%' FROM firebird_last_query();
+----
+false
+
+# Followed by a comment: the token ends where Firebird's lexer ends it.
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD m4ster/*c*/;');
+----
+<!REGEX>:(?s).*m4ster.*
+
+# A keyword that can follow a column elsewhere: here it is the password.
+statement error
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('new_db') || '.u'' USER ''SYSDBA'' PASSWORD default');
+----
+<!REGEX>:(?si).*default.*
+
+query I
+SELECT lower(error_message) LIKE '%default%' FROM firebird_last_query();
+----
+false
+
+# Selecting only some of its columns still runs it once. With SET
+# firebird_write_batch_size it runs without a batch, and the record's
+# not_pushed_reasons says so.
+statement ok
+SET VARIABLE p_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
+
+statement ok
+SET firebird_write_batch_size = 100;
+
+query I
+SELECT executions FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('p_db') || ''' USER ''SYSDBA'' PASSWORD ''masterkey''');
+----
+1
+
+query I
+SELECT not_pushed_reasons[1] FROM firebird_last_query();
+----
+batch: CREATE DATABASE runs once, without an attachment
+
+statement ok
+RESET firebird_write_batch_size;
+
+query I
+SELECT count(*) FROM firebird_scan('user=SYSDBA;password=masterkey;database=' || getvariable('p_db'), 'RDB$DATABASE');
+----
+1
+
+# It is not part of the DuckDB transaction: a ROLLBACK keeps the database.
+statement ok
+SET VARIABLE tx_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
+
+statement ok
+BEGIN;
+
+query II
+SELECT * FROM firebird_execute('rw', 'CREATE DATABASE ''' || getvariable('tx_db') || ''' USER ''SYSDBA'' PASSWORD ''masterkey'' DEFAULT CHARACTER SET UTF8');
+----
+0	1
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM firebird_scan('user=SYSDBA;password=masterkey;database=' || getvariable('tx_db'), 'RDB$DATABASE');
+----
+1
+
+# An ATTACH with dialect 1 creates a dialect-1 database. This appends
+# '&dialect=1', so FIREBIRD_RW_DB must be a URL that already has a query
+# string (CI's ends in '?charset=UTF8').
+statement ok
+ATTACH '${FIREBIRD_RW_DB}&dialect=1' AS rw1 (TYPE firebird, READ_WRITE);
+
+statement ok
+SET VARIABLE d1_db = '${FIREBIRD_RW_CREATE_PREFIX}' || 'created_' || replace(uuid()::VARCHAR, '-', '') || '.fdb';
+
+query II
+SELECT * FROM firebird_execute('rw1', 'CREATE DATABASE ''' || getvariable('d1_db') || ''' USER ''SYSDBA'' PASSWORD ''masterkey'' DEFAULT CHARACTER SET UTF8');
+----
+0	1
+
+query I
+SELECT "MON$SQL_DIALECT"::INTEGER FROM firebird_scan('user=SYSDBA;password=masterkey;database=' || getvariable('d1_db'), 'MON$DATABASE');
+----
+1
+
+# Needs the READ_WRITE opt-in like any other write.
+statement ok
+ATTACH '${FIREBIRD_RW_DB}' AS ro (TYPE firebird);
+
+statement error
+SELECT * FROM firebird_execute('ro', getvariable('create_sql'));
+----
+READ_WRITE
+
+statement error
+SELECT * FROM firebird_execute('ro', getvariable('create_sql'));
+----
+<!REGEX>:(?s).*masterkey.*

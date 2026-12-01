@@ -763,8 +763,9 @@ Os dois argumentos podem ser qualquer expressao constante, por exemplo
 
 Executa um comando Firebird (DML, DDL, `EXECUTE PROCEDURE`,
 `EXECUTE BLOCK`) num ATTACH aberto com `READ_WRITE`, dentro da transacao de
-escrita Firebird da transacao DuckDB: uma vez, ou uma vez por linha de uma
-query DuckDB (`source`), com os valores da linha como parametros.
+escrita Firebird da transacao DuckDB (exceto `CREATE DATABASE`, veja
+abaixo): uma vez, ou uma vez por linha de uma query DuckDB (`source`), com
+os valores da linha como parametros.
 
 ```sql
 ATTACH 'database=C:/data/erp.fdb;user=APP_WRITER;password=secret'
@@ -924,8 +925,15 @@ Retorna uma linha:
 - **Senhas.** Quando um comando menciona `PASSWORD` (`CREATE USER ...
   PASSWORD '...'`, `EXECUTE STATEMENT ... PASSWORD '...'`, tambem dentro de
   um comando aninhado), o log de queries e as mensagens de erro desta
-  extensao mostram todos os literais dele como `'***'`. Os logs do proprio
-  DuckDB e o cliente ainda veem a chamada como digitada.
+  extensao mostram todos os literais dele como `'***'`, e tambem uma senha
+  escrita sem aspas (`PASSWORD masterkey`, que o Firebird recusa com um erro
+  que a cita). Em `CREATE USER`, `ALTER USER`, `CREATE DATABASE` e
+  `EXECUTE STATEMENT` (ate o seu `;`), ela e tudo o que vem depois
+  de `PASSWORD` ate um espaco, um `;` ou um comentario. Nos demais comandos
+  `PASSWORD` pode ser uma coluna, entao so uma palavra que a segue e senha,
+  a menos que seja uma palavra-chave (`WHERE PASSWORD IS NULL` fica como
+  esta). Os logs do proprio DuckDB e o cliente ainda veem a chamada como
+  digitada.
 - **Duas chamadas num comando** (por exemplo com `UNION ALL`) rodam uma
   depois da outra na conexao de escrita da transacao DuckDB. No DuckDB 2.0,
   em autocommit, essa forma e recusada: rode-a entre `BEGIN` e `COMMIT`
@@ -943,7 +951,8 @@ Retorna uma linha:
   tem reset de sessao: nele, esse estado fica na conexao do pool, inclusive
   as variaveis de contexto definidas com `RDB$SET_CONTEXT('USER_SESSION',
   ...)`, e as queries seguintes que recebem essa conexao o veem.
-- **DDL.** `CREATE`, `ALTER` e `DROP` rodam como qualquer comando. Depois do
+- **DDL.** `CREATE`, `ALTER` e `DROP` (exceto `CREATE DATABASE`, veja
+  abaixo) rodam como qualquer comando. Depois do
   commit, o ATTACH carrega suas tabelas de novo, e `fb.main` mostra a
   mudanca sem novo ATTACH; um comando preparado tambem a ve (o DuckDB o
   liga de novo a cada execucao). Antes do DDL, o ATTACH fecha suas conexoes
@@ -953,6 +962,16 @@ Retorna uma linha:
   tipo do proprio comando: DDL rodado via `EXECUTE BLOCK` ou `EXECUTE
   STATEMENT` nao e, e nenhum dos dois passos acontece para ele; rode
   `firebird_clear_cache` depois, como para DDL feito fora deste ATTACH.
+- **`CREATE DATABASE`.** Um comando `CREATE DATABASE` (que cita seu
+  proprio servidor, usuario e senha) cria outro banco, com o dialeto SQL do
+  ATTACH. Ele nao faz parte da transacao DuckDB: o banco existe assim que a
+  chamada retorna, e um `ROLLBACK` nao o remove. O ATTACH precisa ser
+  `READ_WRITE`, como para qualquer escrita. Nao aceita `source` nem
+  `batch_size` (roda uma vez; `SET firebird_write_batch_size` deixa uma nota
+  `batch: ...` em `not_pushed_reasons`). Seus erros
+  nunca citam o comando nem a senha, e o log de queries o registra como
+  `CREATE DATABASE <statement not logged>`. Uma interrupcao nao o alcanca:
+  como abrir uma conexao, ele espera o servidor.
 - **A escrita fica mesmo se o cliente para de ler, e um comando e tudo ou
   nada.** Um cliente que le a linha com `fetchone()` e fecha a conexao
   mantem a escrita. No DuckDB 1.5 o resultado do comando e materializado,
