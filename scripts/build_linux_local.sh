@@ -4,7 +4,7 @@
 
 set -Eeuo pipefail
 
-DUCKDB_VERSION="${DUCKDB_VERSION:-v1.5.3}"
+DUCKDB_VERSION="${DUCKDB_VERSION:-v1.5.6}"
 BUILD_TYPE="${BUILD_TYPE:-release}"
 GENERATOR="${GEN:-ninja}"
 SKIP_SUBMODULES="${SKIP_SUBMODULES:-0}"
@@ -26,7 +26,7 @@ Options:
   -h, --help           Show this help
 
 Environment:
-  DUCKDB_VERSION=v1.5.3  DuckDB tag/commit to pin before build
+  DUCKDB_VERSION=v1.5.6  DuckDB tag/commit to pin before build
   GEN=ninja              Generator used by the DuckDB extension Makefile
   SKIP_DUCKDB_PIN=1      Same as --skip-duckdb-pin
   AUTO_CLEAN_CMAKE_CACHE=0  Do not auto-remove mismatched CMake cache

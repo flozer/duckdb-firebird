@@ -125,24 +125,33 @@ O catalogo Firebird e read-only, a menos que o ATTACH use a opcao
 
 ### Status atual
 
-A versao publica atual do projeto e `v1.4.1`. O pedido de publicacao no
+A versao publica atual do projeto e `v1.5.0`. O pedido de publicacao no
 catalogo DuckDB Community foi mergeado em
-[`duckdb/community-extensions#3655`](https://github.com/duckdb/community-extensions/pull/3655),
-com `repo.ref` fixado no commit do release. Depois do merge o binario no CDN
-da comunidade pode atrasar em relacao ao descriptor por um tempo, entao o
-`INSTALL firebird FROM community` pode brevemente ainda baixar o build
-anterior — use um release baixado (abaixo) se precisar do build mais novo na
-hora.
+[`duckdb/community-extensions#3840`](https://github.com/duckdb/community-extensions/pull/3840),
+com `repo.ref` fixado no commit do release. O catalogo compila e publica cada
+linha do DuckDB (v1.5.x e v2.0.x) separadamente, entao por um tempo depois do
+merge o `INSTALL firebird FROM community` de uma linha pode ainda baixar o
+build anterior. Confira com
+`SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'firebird'`
+e, se precisar do build novo na hora, use o asset do release (abaixo; sufixo
+`-duckdb2` para o DuckDB v2.0).
 
-A v1.4.1 adiciona tres recursos opt-in, somente leitura e retrocompativeis
-(veja `docs/pt/function_manual.md`): `firebird_scan(partition_by='dbkey')`
-para particionar uma tabela sem chave primaria utilizavel sobre faixas de
-`RDB$DB_KEY` (Firebird 4/5); `SET firebird_max_inline_blob_size` para ajustar
-ou desligar os blobs inline do Firebird 5.0.3+; e
-`SET firebird_transaction_snapshot=true` (ou a opcao de ATTACH
-`transaction_snapshot`) para que uma transacao DuckDB leia um unico snapshot
-do Firebird (Firebird 4+). As consultas existentes nao mudam, a menos que
-ativem essas opcoes.
+A v1.5.0 adiciona um caminho de escrita opt-in: um ATTACH aberto com
+`READ_WRITE` permite `firebird_execute(alias, sql)` (uma vez, ou uma vez por
+linha de uma query DuckDB `source`), `INSERT INTO fb.main.T` e escritas em
+lote no Firebird 4+. O ATTACH padrao continua somente leitura. A v1.5.0 tambem
+traz `firebird_query(alias, sql)` (um `SELECT` Firebird executado como
+escrito) e passa a cancelar o pedido Firebird quando uma query DuckDB e
+interrompida. Veja `docs/pt/function_manual.md` e a secao "Usuarios e grants
+no Firebird" abaixo. As consultas existentes nao mudam.
+
+A v1.4.1 adicionou tres recursos opt-in de leitura:
+`firebird_scan(partition_by='dbkey')` para particionar uma tabela sem chave
+primaria utilizavel sobre faixas de `RDB$DB_KEY` (Firebird 4/5);
+`SET firebird_max_inline_blob_size` para ajustar ou desligar os blobs inline
+do Firebird 5.0.3+; e `SET firebird_transaction_snapshot=true` (ou a opcao de
+ATTACH `transaction_snapshot`) para que uma transacao DuckDB leia um unico
+snapshot do Firebird (Firebird 4+).
 
 ### Instalacao oficial pelo catalogo community
 
@@ -1006,6 +1015,74 @@ SET firebird_dummy_packet_interval = 60;   -- DPB de keepalive, segundos
 SELECT rows_read, bytes_read_estimate FROM firebird_last_query();
 SELECT bytes_read_estimate FROM firebird_pool_stats('erp');  -- acumulado
 ```
+
+## 20. Novidades da v1.5.0 - SQL Firebird como escrito, escritas e interrupcao
+
+### Rodar um `SELECT` Firebird como escrito (`firebird_query`)
+
+Para SQL Firebird que o DuckDB nao expressa sobre `erp.main.<tabela>`:
+procedures selecionaveis, `FIRST`/`SKIP`, `LIST()`, agregacoes que voce quer
+que o servidor rode.
+
+```sql
+SELECT * FROM firebird_query('erp',
+    'SELECT FIRST 10 CUSTOMER_ID, SUM(TOTAL) AS TOTAL
+     FROM SALES GROUP BY 1 ORDER BY 2 DESC');
+SELECT * FROM firebird_query('erp', 'SELECT * FROM SP_ORDERS_OF_DAY(CURRENT_DATE)');
+```
+
+So `SELECT`s sao aceitos, numa transacao somente leitura. O SQL vai ao
+Firebird sem mudanca: sem pushdown, sem particoes. Veja no manual de funcoes
+onde o somente leitura para (sequences, UDF/UDR).
+
+### Escrever no Firebird (opt-in `READ_WRITE`)
+
+Escritas exigem um ATTACH aberto com `READ_WRITE`. Use um usuario Firebird
+separado, so com os grants que as escritas precisam (veja "Usuarios e grants
+no Firebird"), e teste a carga primeiro numa copia do banco.
+
+```sql
+ATTACH 'database=C:/legacy/erp.fdb;user=APP_WRITER;password=secret'
+    AS erpw (TYPE firebird, READ_WRITE);
+
+-- Acrescentar linhas preparadas no DuckDB.
+INSERT INTO erpw.main.CUSTOMER (ID, NAME, CITY)
+SELECT id, name, city FROM staging_customers;
+
+-- Todo o resto: SQL Firebird escrito por voce, uma vez por linha de uma query DuckDB.
+SELECT * FROM firebird_execute('erpw',
+    'UPDATE CUSTOMER SET CITY = ? WHERE ID = ?',
+    source := 'SELECT city, id FROM city_fixes');
+
+-- Tudo ou nada em varias escritas.
+BEGIN;
+INSERT INTO erpw.main.CUSTOMER SELECT id, name, city FROM new_customers;
+SELECT * FROM firebird_execute('erpw', 'EXECUTE PROCEDURE SP_REBUILD_TOTALS');
+COMMIT;
+
+SELECT operation, write_mode, rows_affected, error_message FROM firebird_last_query();
+```
+
+- `INSERT` e o unico SQL que a extensao gera. `UPDATE`, `DELETE`, upserts e
+  DDL passam pelo `firebird_execute` como voce os escreve.
+- No Firebird 4+, `SET firebird_write_batch_size = 1000` envia as linhas em
+  lotes (`write_mode = 'batch'` na telemetria).
+- As leituras da mesma transacao DuckDB nao veem as escritas dela ate o
+  `COMMIT`, e uma transacao que escreve no Firebird e numa tabela DuckDB nao
+  e atomica entre os dois. No DuckDB 2.0, algumas formas do
+  `firebird_execute` precisam rodar entre `BEGIN` e `COMMIT`. O manual de
+  funcoes tem os detalhes.
+- Depois de DDL via `firebird_execute`, `SELECT * FROM
+  firebird_clear_cache('erpw')` recarrega a lista de tabelas do ATTACH.
+
+### Interromper uma query longa
+
+Ctrl+C no CLI (ou `interrupt()` num cliente) tambem cancela o pedido
+Firebird pelo qual a query espera, em leituras e escritas. A query para em
+cerca de um segundo, a conexao sai do pool, e
+`firebird_last_query().error_message` diz como ela terminou. Uma escrita
+interrompida em autocommit e desfeita; linhas que um `commit_every` anterior
+confirmou ficam.
 
 ## 18. Troubleshooting
 

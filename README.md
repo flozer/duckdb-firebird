@@ -249,12 +249,14 @@ DuckDB behavior.
 
 ## Current Status
 
-Published community release: **v1.2.1** (`INSTALL firebird FROM
+Published community release: **v1.5.0** (`INSTALL firebird FROM
 community`; descriptor merged as
-[duckdb/community-extensions#3022](https://github.com/duckdb/community-extensions/pull/3022)
-on 2026-10-12). Newer repository releases are distributed through this
-project's GitHub Releases; a community-catalog update is a separate,
-explicitly authorized publication step. The copy in
+[duckdb/community-extensions#3840](https://github.com/duckdb/community-extensions/pull/3840)
+on 2026-12-01). The catalog builds and serves each DuckDB line on its own,
+so for a while after a merge `INSTALL` on one line can still fetch the
+previous build; the GitHub Release assets (`-duckdb2` suffix for DuckDB
+v2.0) are the same release and can be loaded directly. A community-catalog
+update is a separate, explicitly authorized publication step. The copy in
 [`community-extensions/description.yml`](community-extensions/description.yml)
 mirrors the latest prepared descriptor. Descriptors pin an immutable
 commit SHA in `repo.ref` (catalog convention).
@@ -299,10 +301,8 @@ paging safeguards, lossless type/BLOB hardening, and a closed Production
 Stability + Runtime/ABI Compatibility gate (fresh DuckDB
 v1.5.2/v1.5.3/v1.5.4/v1.5.5 and Firebird 3/4/5 matrices, a read-only
 maturity battery run against a real ~90GB database, zero product errors).
-DuckDB v1.5.5 — the current DuckDB Community Extensions compatibility
-target — and v1.5.6 (released 2026-09-28) are validated as additional
-matrix versions (v1.5.6: full suite, 21/21 test files, 2026-09-29); the
-repository's own default build pin stays v1.5.3 for now. See
+The repository's DuckDB submodule is pinned at v1.5.6, and CI builds and
+tests every change against DuckDB v1.5.6 and v2.0.1. See
 [docs/en/release_notes_v1.0.0.md](docs/en/release_notes_v1.0.0.md) and
 [docs/pt/duckdb_1_5_compatibility_plan.md](docs/pt/duckdb_1_5_compatibility_plan.md)
 for full detail.
@@ -318,6 +318,11 @@ for full detail.
 | Manual paging with `row_limit` / `row_offset` | Done |
 | Prepared statement bind variables | Done |
 | Parallel scan via `partitions=N` (PK or `RDB$DB_KEY` ranges) | Done |
+| One Firebird snapshot per partitioned scan (Firebird 4+) | Done (v1.4.0) |
+| One Firebird snapshot per DuckDB transaction, opt-in (`firebird_transaction_snapshot`) | Done (v1.4.1) |
+| `firebird_query(alias, sql)`: a Firebird `SELECT` run as written | Done (v1.5.0) |
+| Interrupting a DuckDB query cancels the Firebird request | Done (v1.5.0) |
+| Opt-in writes: `READ_WRITE` ATTACH, `firebird_execute`, `INSERT INTO fb.main.T`, batches on Firebird 4+ | Done (v1.5.0) |
 | `CHARACTER SET NONE` decoding | Done |
 | Metadata via `SHOW`, `DESCRIBE`, `information_schema` | Done |
 | Automatic DuckDB `LIMIT` pushdown | Deferred upstream hook |
@@ -342,7 +347,7 @@ for full detail.
 | `firebird_type_audit('fb')` type/charset fidelity findings | Done |
 | `DECFLOAT(16/34)` lossless fallback (VARCHAR via server-side `CAST`) | Done |
 | Adaptive parallel scan recommendations (shared with scanner planning) | Done |
-| All 19 functions documented in-band in `duckdb_functions()` | Done (v1.0.2) |
+| All 22 table functions documented in-band in `duckdb_functions()` | Done (v1.0.2; kept current) |
 | `none_pushdown`: `=`/`IN` pushdown over CHARACTER SET NONE text | Done (v1.2.0) |
 | `firebird_unpushed_mode` residual-filter guard (silent/warn/error) | Done (v1.2.0) |
 | `numeric_widen_int64`: NUMERIC(18,s) as DECIMAL(38,s), opt-in | Done (v1.2.0) |

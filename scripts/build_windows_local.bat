@@ -7,7 +7,7 @@ REM Prereqs (already installed in this workspace):
 REM   * CMake + Ninja in PATH
 REM   * MSVC v143 reachable via vcvars64.bat
 REM   * Firebird 5 install at C:\Program Files\Firebird\Firebird_5_0
-REM   * duckdb submodule pinned at v1.5.3 (already done)
+REM   * duckdb submodule pinned at v1.5.6 (already done)
 REM   * extension-ci-tools submodule initialised
 
 setlocal

@@ -17,10 +17,10 @@ Para o pacote `firebird5.0-server` no Ubuntu/Debian, a senha padrao do
 `SYSDBA` fica em `/etc/firebird/SYSDBA.password` — leia uma vez na
 instalacao e guarde.
 
-Este guia fixa o DuckDB na v1.5.3 pra builds reproduziveis. A extensao
-tambem e verificada contra v1.5.2 e v1.5.4, sem nenhum drift de API —
-veja `docs/pt/duckdb_1_5_compatibility_plan.md` pra matriz completa
-entre versoes.
+Este guia fixa o DuckDB na v1.5.6, o pin do submodulo do repositorio, pra
+builds reproduziveis. As versoes suportadas do DuckDB sao v1.5.6+ e v2.0+; o
+CI compila e testa toda mudanca contra v1.5.6 e v2.0.1. Uma extensao
+carregavel so carrega na versao exata do DuckDB para a qual foi compilada.
 
 ## Passo 1 — Clonar e fixar versao
 
@@ -28,7 +28,7 @@ entre versoes.
 git clone https://github.com/flozer/duckdb-firebird.git
 cd duckdb-firebird
 git submodule update --init --recursive --depth=1
-DUCKDB_GIT_VERSION=v1.5.3 make set_duckdb_version
+DUCKDB_GIT_VERSION=v1.5.6 make set_duckdb_version
 ```
 
 ## Passo 2 — Build
@@ -49,11 +49,11 @@ Saida esperada (~8 min em 4 vCPU):
 
 Artefatos:
 
-- `build/release/duckdb` — DuckDB v1.5.3 com `firebird` linkado
+- `build/release/duckdb` — DuckDB v1.5.6 com `firebird` linkado
   estaticamente.
 - `build/release/extension/firebird/firebird.duckdb_extension` —
   carregavel num CLI DuckDB padrao.
-- `build/release/repository/v1.5.3/linux_amd64/firebird.duckdb_extension`
+- `build/release/repository/v1.5.6/linux_amd64/firebird.duckdb_extension`
   — o mesmo carregavel, empacotado para o repositorio de extensoes
   upstream.
 
@@ -76,7 +76,7 @@ SKIP_DUCKDB_PIN=1 scripts/build_linux_local.sh
 No WSL, builds a partir de `/mnt/c` ou `/mnt/d` sao muito mais lentos
 que builds dentro do filesystem Linux, porque o submodulo do DuckDB tem
 muitos arquivos pequenos. Se o script parecer travar em
-`cd duckdb && git checkout v1.5.3`, geralmente e o passo de fixacao de
+`cd duckdb && git checkout v1.5.6`, geralmente e o passo de fixacao de
 versao do DuckDB tocando arquivos no drive montado do Windows. Depois
 da primeira fixacao bem-sucedida, use
 `SKIP_DUCKDB_PIN=1 scripts/build_linux_local.sh` para builds seguintes,
@@ -178,7 +178,7 @@ SELECT * FROM firebird_tables('/tmp/fbtest/biz4.fdb');
 EOF
 ```
 
-Se o CLI padrao for mais antigo que a ABI v1.5.3 contra a qual a
+Se o CLI padrao for mais antigo que a ABI v1.5.6 contra a qual a
 extensao foi construida, o LOAD falha com um erro de incompatibilidade
 de versao — alinhe as versoes ou use nosso `build/release/duckdb` em
 vez disso.
