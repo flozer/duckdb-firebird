@@ -123,22 +123,33 @@ catalog.
 
 ### Current status
 
-The current public version of the project is `v1.4.1`. The publishing
+The current public version of the project is `v1.5.0`. The publishing
 request to the DuckDB Community catalog was merged at
-[`duckdb/community-extensions#3655`](https://github.com/duckdb/community-extensions/pull/3655),
-with `repo.ref` pinned to the release commit. After a merge the community
-CDN binary can lag the descriptor for a while, so `INSTALL firebird FROM
-community` may briefly still fetch the previous build — use a downloaded
-release (below) if you need the newest build immediately.
+[`duckdb/community-extensions#3840`](https://github.com/duckdb/community-extensions/pull/3840),
+with `repo.ref` pinned to the release commit. The catalog builds and
+publishes each DuckDB line (v1.5.x and v2.0.x) on its own, so for a while
+after a merge `INSTALL firebird FROM community` on one line can still fetch
+the previous build. Check with
+`SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'firebird'`
+and, if you need the new build at once, use the release asset (below;
+`-duckdb2` suffix for DuckDB v2.0).
 
-v1.4.1 adds three opt-in, read-only, backward-compatible capabilities (see
-`docs/en/function_manual.md`): `firebird_scan(partition_by='dbkey')` to
-partition a table with no usable primary key over `RDB$DB_KEY` ranges
-(Firebird 4/5); `SET firebird_max_inline_blob_size` to tune or disable
-Firebird 5.0.3+ inline blobs; and `SET firebird_transaction_snapshot=true`
-(or the ATTACH option `transaction_snapshot`) so one DuckDB transaction
-reads a single Firebird snapshot (Firebird 4+). Existing queries are
-unchanged unless they set these options.
+v1.5.0 adds an opt-in write path: an ATTACH opened with `READ_WRITE`
+allows `firebird_execute(alias, sql)` (once, or once per row of a DuckDB
+`source` query), `INSERT INTO fb.main.T` and batched writes on Firebird 4+.
+The default ATTACH stays read-only. v1.5.0 also adds
+`firebird_query(alias, sql)` (a Firebird `SELECT` run as written) and
+cancels the Firebird request when a DuckDB query is interrupted. See
+`docs/en/function_manual.md` and "Firebird users and grants" below.
+Existing queries are unchanged.
+
+v1.4.1 added three opt-in read capabilities:
+`firebird_scan(partition_by='dbkey')` to partition a table with no usable
+primary key over `RDB$DB_KEY` ranges (Firebird 4/5);
+`SET firebird_max_inline_blob_size` to tune or disable Firebird 5.0.3+
+inline blobs; and `SET firebird_transaction_snapshot=true` (or the ATTACH
+option `transaction_snapshot`) so one DuckDB transaction reads a single
+Firebird snapshot (Firebird 4+).
 
 ### Official community-catalog installation
 
@@ -999,6 +1010,74 @@ SET firebird_dummy_packet_interval = 60;   -- keepalive DPB, seconds
 SELECT rows_read, bytes_read_estimate FROM firebird_last_query();
 SELECT bytes_read_estimate FROM firebird_pool_stats('erp');  -- lifetime
 ```
+
+## 20. New in v1.5.0 — Firebird SQL as written, writes, and interrupting
+
+### Run a Firebird `SELECT` as written (`firebird_query`)
+
+For Firebird SQL that DuckDB can't express over `erp.main.<table>`:
+selectable stored procedures, `FIRST`/`SKIP`, `LIST()`, aggregates you want
+the server to run.
+
+```sql
+SELECT * FROM firebird_query('erp',
+    'SELECT FIRST 10 CUSTOMER_ID, SUM(TOTAL) AS TOTAL
+     FROM SALES GROUP BY 1 ORDER BY 2 DESC');
+SELECT * FROM firebird_query('erp', 'SELECT * FROM SP_ORDERS_OF_DAY(CURRENT_DATE)');
+```
+
+Only `SELECT`s are accepted, in a read-only transaction. The SQL goes to
+Firebird unchanged: no pushdown, no partitions. See the function manual for
+where read-only stops (sequences, UDF/UDR).
+
+### Write to Firebird (opt-in `READ_WRITE`)
+
+Writes need an ATTACH opened with `READ_WRITE`. Use a separate Firebird
+user with only the grants the writes need (see "Firebird users and
+grants"), and try the load on a copy of the database first.
+
+```sql
+ATTACH 'database=C:/legacy/erp.fdb;user=APP_WRITER;password=secret'
+    AS erpw (TYPE firebird, READ_WRITE);
+
+-- Append rows prepared in DuckDB.
+INSERT INTO erpw.main.CUSTOMER (ID, NAME, CITY)
+SELECT id, name, city FROM staging_customers;
+
+-- Anything else: Firebird SQL you write, once per row of a DuckDB query.
+SELECT * FROM firebird_execute('erpw',
+    'UPDATE CUSTOMER SET CITY = ? WHERE ID = ?',
+    source := 'SELECT city, id FROM city_fixes');
+
+-- All or nothing across several writes.
+BEGIN;
+INSERT INTO erpw.main.CUSTOMER SELECT id, name, city FROM new_customers;
+SELECT * FROM firebird_execute('erpw', 'EXECUTE PROCEDURE SP_REBUILD_TOTALS');
+COMMIT;
+
+SELECT operation, write_mode, rows_affected, error_message FROM firebird_last_query();
+```
+
+- `INSERT` is the only SQL the extension generates. `UPDATE`, `DELETE`,
+  upserts and DDL go through `firebird_execute` as you write them.
+- On Firebird 4+, `SET firebird_write_batch_size = 1000` sends rows in
+  batches (`write_mode = 'batch'` in the telemetry).
+- Reads of the same DuckDB transaction don't see its writes until
+  `COMMIT`, and a transaction that writes to Firebird and to a DuckDB table
+  is not atomic across the two. On DuckDB 2.0, some `firebird_execute`
+  forms must run between `BEGIN` and `COMMIT`. The function manual has the
+  details.
+- After DDL through `firebird_execute`, `SELECT * FROM
+  firebird_clear_cache('erpw')` reloads the ATTACH's table list.
+
+### Interrupt a long query
+
+Ctrl+C in the CLI (or `interrupt()` in a client) also cancels the Firebird
+request the query waits on, for reads and writes. The query stops within
+about a second, the connection leaves the pool, and
+`firebird_last_query().error_message` says how it ended. An interrupted
+write in autocommit is rolled back; rows that an earlier `commit_every`
+committed stay.
 
 ## 18. Troubleshooting
 

@@ -5,9 +5,9 @@ out so each item can be closed independently.
 
 ## Compatibility matrix
 
-| Component | Today (v1.0.x) | Target |
+| Component | Today (v1.5.0) | Target |
 |---|---|---|
-| [DuckDB](https://github.com/duckdb/duckdb) | v1.5.3 (pinned in CI and build scripts); v1.5.2–v1.5.6 all validated (v1.5.6 on 2026-09-29, full suite 21/21 test files, local matrix `scripts/build_matrix.ps1`) | v1.5.x + Stable C ABI when `StorageExtension` lands in it |
+| [DuckDB](https://github.com/duckdb/duckdb) | v1.5.6+ and v2.0+ (submodule pinned at v1.5.6; CI builds and tests v1.5.6 and v2.0.1; release assets per DuckDB line, `-duckdb2` suffix for v2.0) | same + Stable C ABI when `StorageExtension` lands in it |
 | Firebird server | 3.0, **4.0**, **5.0** all tested live (CI matrix) | same |
 | Firebird client (`libfbclient`) | 4.0+ recommended (INT128 / TZ / DECFLOAT) | 4.0+ |
 | GizmoSQL | works against the local build; air-gapped recipe documented | bundled docker image |
@@ -17,8 +17,8 @@ v1.5.6 (released 2026-09-28) is a bug-fix line release: no change in the
 extension API surface we use (`extension_loader`, `CreateTableFunctionInfo`,
 `StorageExtension::Register`), and it carries the C-API v1 symbol-versioning
 unification plus additive backports of DuckDB 2.0 API spellings. The build
-pin intentionally stays v1.5.3 until the DuckDB Community Extensions catalog
-moves its own target (currently v1.5.5); see
+pin is now v1.5.6 (v1.5.3 left the supported range); DuckDB v2.0 is built from the same source behind the
+`FIREBIRD_DUCKDB_V2` gate. See
 [docs/pt/duckdb_1_5_compatibility_plan.md](../pt/duckdb_1_5_compatibility_plan.md)
 for the validation record.
 

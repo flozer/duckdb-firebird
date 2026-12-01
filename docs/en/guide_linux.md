@@ -17,10 +17,10 @@ For the `firebird5.0-server` package on Ubuntu/Debian, the default
 `SYSDBA` password lives in `/etc/firebird/SYSDBA.password` — read it
 once at install time and stash it.
 
-This guide pins DuckDB v1.5.3 for reproducible builds. The extension is
-also verified against v1.5.2 and v1.5.4 with zero API drift -- see
-`docs/pt/duckdb_1_5_compatibility_plan.md` for the full cross-version
-matrix.
+This guide pins DuckDB v1.5.6, the repository's submodule pin, for
+reproducible builds. Supported DuckDB versions are v1.5.6+ and v2.0+; CI
+builds and tests every change against v1.5.6 and v2.0.1. A loadable
+extension only loads into the exact DuckDB version it was built for.
 
 ## Step 1 — Clone and pin
 
@@ -28,7 +28,7 @@ matrix.
 git clone https://github.com/flozer/duckdb-firebird.git
 cd duckdb-firebird
 git submodule update --init --recursive --depth=1
-DUCKDB_GIT_VERSION=v1.5.3 make set_duckdb_version
+DUCKDB_GIT_VERSION=v1.5.6 make set_duckdb_version
 ```
 
 ## Step 2 — Build
@@ -49,11 +49,11 @@ Expected output (≈8 min on 4 vCPU):
 
 Artifacts:
 
-- `build/release/duckdb` — DuckDB v1.5.3 with `firebird` statically
+- `build/release/duckdb` — DuckDB v1.5.6 with `firebird` statically
   linked in.
 - `build/release/extension/firebird/firebird.duckdb_extension` —
   loadable into a stock DuckDB CLI.
-- `build/release/repository/v1.5.3/linux_amd64/firebird.duckdb_extension`
+- `build/release/repository/v1.5.6/linux_amd64/firebird.duckdb_extension`
   — same loadable, packaged for the upstream extension repository.
 
 If `pkg-config --modversion fbclient` fails, point CMake at the SDK
@@ -75,7 +75,7 @@ SKIP_DUCKDB_PIN=1 scripts/build_linux_local.sh
 On WSL, builds from `/mnt/c` or `/mnt/d` are much slower than builds
 inside the Linux filesystem because the DuckDB submodule contains many
 small files. If the script appears to pause at
-`cd duckdb && git checkout v1.5.3`, it is usually the DuckDB pin step
+`cd duckdb && git checkout v1.5.6`, it is usually the DuckDB pin step
 touching files on the Windows-mounted drive. After the first successful
 pin, use `SKIP_DUCKDB_PIN=1 scripts/build_linux_local.sh` for repeat
 builds, or clone the repo under `~/src` for much faster Linux builds.
@@ -173,7 +173,7 @@ SELECT * FROM firebird_tables('/tmp/fbtest/biz4.fdb');
 EOF
 ```
 
-If the stock CLI is older than the v1.5.3 ABI the extension was built
+If the stock CLI is older than the v1.5.6 ABI the extension was built
 against, the LOAD errors out with a version mismatch — match versions
 or use our `build/release/duckdb` instead.
 

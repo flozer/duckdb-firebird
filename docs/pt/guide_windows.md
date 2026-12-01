@@ -1,7 +1,7 @@
 # duckdb-firebird — inicio rapido no Windows
 
 Verificado no Windows 11 Pro 26200 + Firebird 5.0.4 SuperServer +
-[DuckDB](https://github.com/duckdb/duckdb) v1.5.3 (compilado a partir do
+[DuckDB](https://github.com/duckdb/duckdb) v1.5.6 (compilado a partir do
 codigo-fonte) + MSVC 19.44 (Visual Studio 2022 Build Tools). Os tempos
 abaixo sao de uma instalacao nova num notebook moderno.
 
@@ -22,10 +22,10 @@ import `lib\fbclient_ms.lib`), entao nao ha um download separado de
 "client SDK". Path de instalacao padrao:
 `C:\Program Files\Firebird\Firebird_5_0`.
 
-Este guia fixa o DuckDB na v1.5.3 pra builds reproduziveis. A extensao
-tambem e verificada contra v1.5.2 e v1.5.4, sem nenhum drift de API —
-veja `docs/pt/duckdb_1_5_compatibility_plan.md` pra matriz completa
-entre versoes.
+Este guia fixa o DuckDB na v1.5.6, o pin do submodulo do repositorio, pra
+builds reproduziveis. As versoes suportadas do DuckDB sao v1.5.6+ e v2.0+; o
+CI compila e testa toda mudanca contra v1.5.6 e v2.0.1. Uma extensao
+carregavel so carrega na versao exata do DuckDB para a qual foi compilada.
 
 ## Passo 1 — Clonar e fixar versao
 
@@ -36,10 +36,10 @@ cd duckdb-firebird
 # Baixa os submodulos duckdb + extension-ci-tools (shallow mantem rapido).
 git submodule update --init --recursive --depth=1
 
-# Fixa o DuckDB na v1.5.3 — corresponde a ABI da nossa extensao.
+# Fixa o DuckDB na v1.5.6 — corresponde a ABI da nossa extensao.
 cd duckdb
-git fetch --tags --depth=1 origin v1.5.3
-git checkout v1.5.3
+git fetch --tags --depth=1 origin v1.5.6
+git checkout v1.5.6
 cd ..
 ```
 
@@ -67,12 +67,12 @@ D:\path\to\duckdb-firebird\build\release\extension\firebird\firebird.duckdb_exte
 
 Tres coisas ficam em `build\release\`:
 
-- `duckdb.exe` — um build do DuckDB v1.5.3 com a extensao firebird
+- `duckdb.exe` — um build do DuckDB v1.5.6 com a extensao firebird
   **linkada estaticamente** (nao precisa de `LOAD`). Este e o binario
   autoritativo pra teste.
 - `extension\firebird\firebird.duckdb_extension` — a variante
-  carregavel. Use isso pra `LOAD` num CLI DuckDB v1.5.3 padrao.
-- `repository\v1.5.3\windows_amd64\firebird.duckdb_extension` — o
+  carregavel. Use isso pra `LOAD` num CLI DuckDB v1.5.6 padrao.
+- `repository\v1.5.6\windows_amd64\firebird.duckdb_extension` — o
   mesmo carregavel, organizado como o repositorio de extensoes
   upstream.
 
@@ -167,7 +167,7 @@ DETACH fb;
 
 ## Passo 6 — Carregando a extensao num CLI DuckDB padrao
 
-Se voce ja tem um CLI DuckDB v1.5.3 instalado separadamente, pode
+Se voce ja tem um CLI DuckDB v1.5.6 instalado separadamente, pode
 carregar o `.duckdb_extension` que acabamos de construir sem
 reconstruir o CLI:
 

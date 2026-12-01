@@ -1,7 +1,7 @@
 # duckdb-firebird — Windows quick-start
 
 Verified on Windows 11 Pro 26200 + Firebird 5.0.4 SuperServer +
-[DuckDB](https://github.com/duckdb/duckdb) v1.5.3 (built from source) +
+[DuckDB](https://github.com/duckdb/duckdb) v1.5.6 (built from source) +
 MSVC 19.44 (Visual Studio 2022 Build
 Tools). Times below are from a fresh setup on a modern laptop.
 
@@ -21,10 +21,10 @@ service) **and** the SDK (headers under `include\`, import library
 `lib\fbclient_ms.lib`), so there's no separate "client SDK" download.
 Default install path: `C:\Program Files\Firebird\Firebird_5_0`.
 
-This guide pins DuckDB v1.5.3 for reproducible builds. The extension is
-also verified against v1.5.2 and v1.5.4 with zero API drift -- see
-`docs/pt/duckdb_1_5_compatibility_plan.md` for the full cross-version
-matrix.
+This guide pins DuckDB v1.5.6, the repository's submodule pin, for
+reproducible builds. Supported DuckDB versions are v1.5.6+ and v2.0+; CI
+builds and tests every change against v1.5.6 and v2.0.1. A loadable
+extension only loads into the exact DuckDB version it was built for.
 
 ## Step 1 — Clone and pin
 
@@ -35,10 +35,10 @@ cd duckdb-firebird
 # Pull the duckdb + extension-ci-tools submodules (shallow keeps it fast).
 git submodule update --init --recursive --depth=1
 
-# Pin DuckDB to v1.5.3 — matches our extension ABI.
+# Pin DuckDB to v1.5.6 — matches our extension ABI.
 cd duckdb
-git fetch --tags --depth=1 origin v1.5.3
-git checkout v1.5.3
+git fetch --tags --depth=1 origin v1.5.6
+git checkout v1.5.6
 cd ..
 ```
 
@@ -66,12 +66,12 @@ D:\path\to\duckdb-firebird\build\release\extension\firebird\firebird.duckdb_exte
 
 Three things land under `build\release\`:
 
-- `duckdb.exe` — a DuckDB v1.5.3 build with the firebird extension
+- `duckdb.exe` — a DuckDB v1.5.6 build with the firebird extension
   **statically linked in** (no `LOAD` needed). This is the
   authoritative binary for testing.
 - `extension\firebird\firebird.duckdb_extension` — the loadable
-  variant. Use this to `LOAD` into a stock DuckDB v1.5.3 CLI.
-- `repository\v1.5.3\windows_amd64\firebird.duckdb_extension` — the
+  variant. Use this to `LOAD` into a stock DuckDB v1.5.6 CLI.
+- `repository\v1.5.6\windows_amd64\firebird.duckdb_extension` — the
   same loadable, laid out like the upstream extension repository.
 
 ## Step 3 — Make sure the right `fbclient.dll` loads
@@ -164,7 +164,7 @@ DETACH fb;
 
 ## Step 6 — Loading the extension into a stock DuckDB CLI
 
-If you already have a separately installed DuckDB v1.5.3 CLI, you can
+If you already have a separately installed DuckDB v1.5.6 CLI, you can
 load the `.duckdb_extension` we just built without rebuilding the CLI:
 
 ```cmd
