@@ -269,7 +269,9 @@ sql)` (once, or once per row of a DuckDB `source` query), `INSERT INTO
 fb.main.T` and batched writes on Firebird 4+; the default ATTACH stays
 read-only. It also adds `firebird_query(alias, sql)` (a Firebird `SELECT` run
 as written) and cancels the Firebird request when a DuckDB query is
-interrupted. v1.4.1 added `partition_by = 'dbkey'`
+interrupted. Since v1.5.0, `main` also lets `firebird_execute` run
+`CREATE DATABASE` (outside the DuckDB transaction; ships in the next
+release). v1.4.1 added `partition_by = 'dbkey'`
 (RDB$DB_KEY ranges, so tables without a usable primary key can be
 partitioned), tuning and reporting of Firebird 5.0.3+ inline blobs, and an
 opt-in transaction snapshot that makes every scan of an ATTACH in one DuckDB
@@ -323,6 +325,7 @@ for full detail.
 | `firebird_query(alias, sql)`: a Firebird `SELECT` run as written | Done (v1.5.0) |
 | Interrupting a DuckDB query cancels the Firebird request | Done (v1.5.0) |
 | Opt-in writes: `READ_WRITE` ATTACH, `firebird_execute`, `INSERT INTO fb.main.T`, batches on Firebird 4+ | Done (v1.5.0) |
+| `CREATE DATABASE` through `firebird_execute` | Done (`main`, next release) |
 | `CHARACTER SET NONE` decoding | Done |
 | Metadata via `SHOW`, `DESCRIBE`, `information_schema` | Done |
 | Automatic DuckDB `LIMIT` pushdown | Deferred upstream hook |

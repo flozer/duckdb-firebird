@@ -1084,6 +1084,20 @@ cerca de um segundo, a conexao sai do pool, e
 interrompida em autocommit e desfeita; linhas que um `commit_every` anterior
 confirmou ficam.
 
+### Proxima release (ja no `main`): criar um banco
+
+`firebird_execute` tambem roda `CREATE DATABASE`, para criar outro banco a
+partir do DuckDB (precisa de um ATTACH `READ_WRITE`, como toda escrita):
+
+```sql
+SELECT * FROM firebird_execute('erpw',
+    'CREATE DATABASE ''srv:/data/scratch.fdb'' USER ''APP_ADMIN'' PASSWORD ''secret''');
+```
+
+Ele roda fora da transacao DuckDB, entao um `ROLLBACK` mantem o banco novo,
+e a senha nunca aparece em erros nem no log de queries. Veja
+`firebird_execute` no manual de funcoes.
+
 ## 18. Troubleshooting
 
 ### `Extension "firebird" could not be loaded`

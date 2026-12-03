@@ -531,7 +531,7 @@ ATTACH 'C:/dados/empresa.fdb' AS fb
 
 O ATTACH e somente leitura, a menos que seja aberto com a opcao
 `READ_WRITE` do DuckDB, que permite escritas via
-[`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows) e
+[`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows-batch_size) e
 [`INSERT INTO`](#insert-into-fbmaint-):
 
 ```sql
@@ -759,7 +759,7 @@ Os dois argumentos podem ser qualquer expressao constante, por exemplo
   as colunas) e de novo ao executar. Se as colunas mudarem nesse
   intervalo, a consulta falha e pede para ser executada de novo.
 
-### `firebird_execute(alias, sql [, source, commit_every, count_rows])`
+### `firebird_execute(alias, sql [, source, commit_every, count_rows, batch_size])`
 
 Executa um comando Firebird (DML, DDL, `EXECUTE PROCEDURE`,
 `EXECUTE BLOCK`) num ATTACH aberto com `READ_WRITE`, dentro da transacao de
@@ -2180,7 +2180,7 @@ Colunas de saida (12):
 - `pool`: `'read'`, o pool dos scans, do `firebird_query` e da carga do
   catalogo; `'write'`, o pool das conexoes de escrita das transacoes
   DuckDB, listado so num ATTACH aberto com `READ_WRITE` (veja
-  [`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows)).
+  [`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows-batch_size)).
 
 Le apenas contadores e config que o pool ja rastreia, e **nao** faz lease de
 conexao - chamar nunca perturba o pool que reporta. Os valores configurados

@@ -313,7 +313,7 @@ ATTACH 'database=C:/data/erp.fdb user=APP_READONLY password=secret'
 ```
 
 The ATTACH is read-only unless it is opened with DuckDB's `READ_WRITE`
-option, which allows writes through [`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows)
+option, which allows writes through [`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows-batch_size)
 and [`INSERT INTO`](#insert-into-fbmaint-):
 
 ```sql
@@ -505,7 +505,7 @@ Both arguments may be any constant expression, for example
   columns) and again when it runs. If its columns changed in between, the
   query fails and asks to be run again.
 
-### `firebird_execute(alias, sql [, source, commit_every, count_rows])`
+### `firebird_execute(alias, sql [, source, commit_every, count_rows, batch_size])`
 
 Runs one Firebird statement (DML, DDL, `EXECUTE PROCEDURE`,
 `EXECUTE BLOCK`) on an ATTACH opened with `READ_WRITE`, inside the DuckDB
@@ -1482,7 +1482,7 @@ Output columns (12):
 | `active_connections` | BIGINT | Connections currently leased out and not yet returned via Release or discarded |
 | `last_error` | VARCHAR | Sanitized message of the most recent failed connection creation (`NULL` when none); the password is redacted before storage |
 | `bytes_read_estimate` | BIGINT | G5 — lifetime estimate of Firebird payload bytes fetched by scans that ran **inside this catalog** (ATTACH path). Same semantics as the other lifetime counters: process-relative, never reset. Direct `firebird_scan()` calls are **not** included — they belong to no catalog. Estimate definition: see [`firebird_last_query()`](#firebird_last_query). `0` on the `write` row: scans never use that pool |
-| `pool` | VARCHAR | `'read'`: the pool of scans, `firebird_query` and catalog loads. `'write'`: the pool of the DuckDB transactions' write connections, listed only for an ATTACH opened with `READ_WRITE` (see [`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows)) |
+| `pool` | VARCHAR | `'read'`: the pool of scans, `firebird_query` and catalog loads. `'write'`: the pool of the DuckDB transactions' write connections, listed only for an ATTACH opened with `READ_WRITE` (see [`firebird_execute`](#firebird_executealias-sql--source-commit_every-count_rows-batch_size)) |
 
 It reads only counters and config the pool already tracks, and it does
 **not** lease a connection — calling it never perturbs the pool it reports
