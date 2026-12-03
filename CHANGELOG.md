@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- `firebird_execute` runs `CREATE DATABASE` (#131): it creates another
+  database with the ATTACH's SQL dialect, outside the DuckDB transaction (a
+  `ROLLBACK` keeps the database), needs `READ_WRITE`, refuses `source`, and
+  never logs the statement's password. The password of `CREATE USER`,
+  `ALTER USER` and `EXECUTE STATEMENT ... PASSWORD` is now hidden in
+  telemetry and errors also when it is not quoted. Thanks @fdcastel.
+
 ### Fixed
 
 - Release assets: the Windows DuckDB v2 package (`-windows-x64-duckdb2.zip`)

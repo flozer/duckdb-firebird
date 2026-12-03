@@ -1079,6 +1079,20 @@ about a second, the connection leaves the pool, and
 write in autocommit is rolled back; rows that an earlier `commit_every`
 committed stay.
 
+### Next release (already in `main`): create a database
+
+`firebird_execute` also runs `CREATE DATABASE`, to create another database
+from DuckDB (a `READ_WRITE` ATTACH is needed, as for any write):
+
+```sql
+SELECT * FROM firebird_execute('erpw',
+    'CREATE DATABASE ''srv:/data/scratch.fdb'' USER ''APP_ADMIN'' PASSWORD ''secret''');
+```
+
+It runs outside the DuckDB transaction, so a `ROLLBACK` keeps the new
+database, and its password never reaches errors or the query log. See
+`firebird_execute` in the function manual.
+
 ## 18. Troubleshooting
 
 ### `Extension "firebird" could not be loaded`

@@ -492,6 +492,9 @@ SELECT COUNT(*) FROM firebird_query_log()
 | `firebird_transaction_snapshot_idle_timeout` | BIGINT | 60 | Seconds from the end of a statement to the next scan of the ATTACH in the same DuckDB transaction after which the server releases the transaction's snapshot; that scan fails. `0` = no limit. |
 | `firebird_dummy_packet_interval` | BIGINT | 0 | Keepalive in seconds sent as `isc_dpb_dummy_packet_interval` on every connection (`0` = off). Companion to the fetch-failure context above. |
 | `firebird_max_inline_blob_size` | BIGINT | -1 | Inline-blob limit in bytes sent as `isc_dpb_max_inline_blob_size` (`-1` = client default, `0` = off, max 65535; Firebird 5.0.3+ client and server, TCP attachments). Effective value: `firebird_health(alias).inline_blob_size`. |
+| `firebird_write_batch_size` | BIGINT | 0 | Rows per batch for writes on Firebird 4+ (`firebird_execute` with `source`, `INSERT INTO` a `READ_WRITE` ATTACH); `0` = one execution per row. Telemetry: `write_mode = 'batch'`; a statement that falls back to per-row says why in `not_pushed_reasons` (`batch: ...`). |
+| `firebird_write_lock_timeout` | BIGINT | 10 | Seconds a write waits for a row lock held by another transaction before failing (`0` = fail at once). |
+| `firebird_pool_session_reset` | BOOLEAN | true | `ALTER SESSION RESET` (Firebird 4+) of a connection that ran a write or a `firebird_query`, before it goes back to the pool. |
 
 ```sql
 SELECT current_setting('firebird_query_log_size');
@@ -531,9 +534,6 @@ reuse in action.
 
 ## Limitations
 
-- **Connection metadata** — `connection_id` / `connection_reused`
-  surface as `-1` / `false`. Future work: the pool needs to expose a
-  cheap identifier.
 - **Numeric / temporal redaction** — Phase 1 leaves these raw to keep
   debugging useful. A future
   `SET firebird_observability_redaction = 'strict' | 'debug'` switch
