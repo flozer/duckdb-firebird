@@ -1084,7 +1084,7 @@ cerca de um segundo, a conexao sai do pool, e
 interrompida em autocommit e desfeita; linhas que um `commit_every` anterior
 confirmou ficam.
 
-### Proxima release (ja no `main`): criar um banco
+### Novidade da v1.6.0: criar um banco
 
 `firebird_execute` tambem roda `CREATE DATABASE`, para criar outro banco a
 partir do DuckDB (precisa de um ATTACH `READ_WRITE`, como toda escrita):

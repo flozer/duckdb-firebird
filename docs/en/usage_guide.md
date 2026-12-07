@@ -1079,7 +1079,7 @@ about a second, the connection leaves the pool, and
 write in autocommit is rolled back; rows that an earlier `commit_every`
 committed stay.
 
-### Next release (already in `main`): create a database
+### New in v1.6.0: create a database
 
 `firebird_execute` also runs `CREATE DATABASE`, to create another database
 from DuckDB (a `READ_WRITE` ATTACH is needed, as for any write):

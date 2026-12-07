@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v1.6.0] - 2026-12-07
+
 ### Added
 
 - `firebird_execute` runs `CREATE DATABASE` (#131): it creates another

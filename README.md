@@ -11,7 +11,7 @@
   </p>
   <p>
     <a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/badge/license-MIT-green.svg"></a>
-    <a href="https://github.com/flozer/duckdb-firebird/releases/tag/v1.5.0"><img alt="release v1.5.0" src="https://img.shields.io/badge/release-v1.5.0-blue.svg"></a>
+    <a href="https://github.com/flozer/duckdb-firebird/releases/tag/v1.6.0"><img alt="release v1.6.0" src="https://img.shields.io/badge/release-v1.6.0-blue.svg"></a>
     <a href="https://github.com/flozer/duckdb-firebird/actions/workflows/build-linux-fb-matrix.yml"><img alt="linux matrix" src="https://github.com/flozer/duckdb-firebird/actions/workflows/build-linux-fb-matrix.yml/badge.svg"></a>
     <a href="https://github.com/duckdb/community-extensions/pull/1980"><img alt="community extension merged" src="https://img.shields.io/badge/DuckDB%20community-merged-brightgreen.svg"></a>
     <a href="https://duckdb.org/community_extensions/download_metrics"><img alt="total DuckDB Community downloads for firebird" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fflozer%2Fduckdb-firebird%2Fmain%2F.github%2Fbadges%2Fdownloads.json"></a>
@@ -261,17 +261,17 @@ update is a separate, explicitly authorized publication step. The copy in
 mirrors the latest prepared descriptor. Descriptors pin an immutable
 commit SHA in `repo.ref` (catalog convention).
 
-`main` is at **v1.5.0** (see
-[docs/en/release_notes_v1.5.0.md](docs/en/release_notes_v1.5.0.md) and
-[CHANGELOG.md](CHANGELOG.md)). This release adds an opt-in write path:
+`main` is at **v1.6.0** (see
+[docs/en/release_notes_v1.6.0.md](docs/en/release_notes_v1.6.0.md) and
+[CHANGELOG.md](CHANGELOG.md)). This release lets `firebird_execute` run
+`CREATE DATABASE` (outside the DuckDB transaction) and hides unquoted
+passwords in telemetry and errors too. v1.5.0 added an opt-in write path:
 `ATTACH ... (TYPE firebird, READ_WRITE)` enables `firebird_execute(alias,
 sql)` (once, or once per row of a DuckDB `source` query), `INSERT INTO
 fb.main.T` and batched writes on Firebird 4+; the default ATTACH stays
 read-only. It also adds `firebird_query(alias, sql)` (a Firebird `SELECT` run
 as written) and cancels the Firebird request when a DuckDB query is
-interrupted. Since v1.5.0, `main` also lets `firebird_execute` run
-`CREATE DATABASE` (outside the DuckDB transaction; ships in the next
-release). v1.4.1 added `partition_by = 'dbkey'`
+interrupted. v1.4.1 added `partition_by = 'dbkey'`
 (RDB$DB_KEY ranges, so tables without a usable primary key can be
 partitioned), tuning and reporting of Firebird 5.0.3+ inline blobs, and an
 opt-in transaction snapshot that makes every scan of an ATTACH in one DuckDB
@@ -325,7 +325,7 @@ for full detail.
 | `firebird_query(alias, sql)`: a Firebird `SELECT` run as written | Done (v1.5.0) |
 | Interrupting a DuckDB query cancels the Firebird request | Done (v1.5.0) |
 | Opt-in writes: `READ_WRITE` ATTACH, `firebird_execute`, `INSERT INTO fb.main.T`, batches on Firebird 4+ | Done (v1.5.0) |
-| `CREATE DATABASE` through `firebird_execute` | Done (`main`, next release) |
+| `CREATE DATABASE` through `firebird_execute` | Done (v1.6.0) |
 | `CHARACTER SET NONE` decoding | Done |
 | Metadata via `SHOW`, `DESCRIBE`, `information_schema` | Done |
 | Automatic DuckDB `LIMIT` pushdown | Deferred upstream hook |
