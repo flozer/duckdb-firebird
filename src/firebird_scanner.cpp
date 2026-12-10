@@ -1291,6 +1291,12 @@ static bool OpenNextPartitionCursor(ClientContext &ctx,
     // Every partition gets the same filters, so one executor per worker.
     if (!local.scan_filter_executor) {
         for (const auto &f : query.scan_filters) {
+            if (f.column >= gstate.column_ids.size() ||
+                (gstate.column_ids[f.column] != COLUMN_IDENTIFIER_ROW_ID &&
+                 gstate.column_ids[f.column] >= bind.column_types.size())) {
+                throw InvalidInputException("firebird_scan: a filter on '%s' names a column the scan does not read",
+                                        bind.table_name);
+            }
             const auto cid = gstate.column_ids[f.column];
             const auto type = cid == COLUMN_IDENTIFIER_ROW_ID ? LogicalType(LogicalType::BIGINT) : bind.column_types[cid];
             auto expr = f.filter->ToExpression(BoundReferenceExpression(type, f.column));
@@ -2703,7 +2709,7 @@ static void FirebirdScanPushdownComplexFilter(
                 FirebirdBindData::ExtraPredicate ep;
                 std::string sql = col_expr(src) + " NOT IN (";
                 for (auto &value : values) {
-                    if (!FirebirdColumnTakes(desc, value)) continue;
+                    if (!FirebirdColumnTakes(desc, value)) continue;  // may cut spaces at the end
                     sql += ep.params.empty() ? "?" : ", ?";
                     ep.params.push_back(value);
                 }

@@ -247,6 +247,20 @@ without the server-side pushdown optimization. See `firebird_explain_pushdown`'s
 `view_heavy` / `view_heavy_reasons` columns below to check this ahead of
 time.
 
+#### Filters the scan applies itself
+
+A filter Firebird can't fully evaluate (see `UNSUPPORTED_OP` below) is applied
+by the scan to the rows it fetched. Two things to know:
+
+- **`row_limit` / `row_offset` count rows before that filter.** With
+  `row_limit=10`, such a filter can leave fewer than 10 rows, while a filter
+  that Firebird evaluates is applied before the limit. Use SQL `LIMIT` to
+  limit the rows of the result.
+- **Text is compared byte by byte, not by the column's collation.** This
+  matters for a text longer than the column, when the column has a collation
+  such as `UNICODE_CI`: `<`, `<=`, `>` and `>=` follow the byte order, and
+  `'strasse'` does not find `'straße'` in a `VARCHAR(6)`.
+
 #### View column type reconciliation
 
 When the scan target is a view, column types are reconciled against

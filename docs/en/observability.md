@@ -41,7 +41,7 @@ connection.
 | `projected_columns` | VARCHAR[] | Columns the planner asked for; `<rowid>` for the virtual rowid |
 | `pushed_filters` | VARCHAR[] | WHERE fragments accepted by the builder + lifted predicates |
 | `residual_filters` | VARCHAR[] | `filter[i]` references for filters DuckDB tried to push but the builder rejected |
-| `rows_read` | BIGINT | Rows pulled from Firebird this scan |
+| `rows_read` | BIGINT | Rows pulled from Firebird this scan, before the filters the scan applies itself |
 | `firebird_time_us` | BIGINT | Sum of `Fetch()` wire time |
 | `total_time_us` | BIGINT | Wall clock since capture |
 | `connection_id` | BIGINT | Process-wide monotonic id assigned by the extension at `FirebirdConnection` construction; not a Firebird attachment id. Surfaces a real value for both `ATTACH` (from the pool lease) and direct `firebird_scan()` (no pool, but still a real id). |

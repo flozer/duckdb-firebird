@@ -308,6 +308,20 @@ corretamente, apenas sem a otimizacao de pushdown server-side. Veja as
 colunas `view_heavy` / `view_heavy_reasons` de `firebird_explain_pushdown`
 mais abaixo para checar isso com antecedencia.
 
+#### Filtros aplicados pelo proprio scan
+
+Um filtro que o Firebird nao avalia por completo (veja `UNSUPPORTED_OP`
+abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
+
+- **`row_limit` / `row_offset` contam as linhas antes desse filtro.** Com
+  `row_limit=10`, um filtro assim pode deixar menos de 10 linhas, enquanto um
+  filtro avaliado pelo Firebird e aplicado antes do limite. Use `LIMIT` do SQL
+  para limitar as linhas do resultado.
+- **Texto e comparado byte a byte, sem a collation da coluna.** Isso importa
+  para um texto maior que a coluna, quando a coluna tem uma collation como
+  `UNICODE_CI`: `<`, `<=`, `>` e `>=` seguem a ordem dos bytes, e `'strasse'`
+  nao encontra `'straße'` em um `VARCHAR(6)`.
+
 #### Reconciliacao de tipo de coluna em views
 
 Quando o alvo do scan e uma view, os tipos de coluna sao reconciliados
@@ -1766,7 +1780,8 @@ Saida compartilhada com `firebird_query_log()`:
 - `projected_columns`: colunas projetadas.
 - `pushed_filters`: filtros empurrados ao Firebird.
 - `residual_filters`: filtros que o scan ou o DuckDB aplica as linhas lidas.
-- `rows_read`: linhas lidas.
+- `rows_read`: linhas lidas do Firebird, antes dos filtros que o proprio scan
+  aplica.
 - `bytes_read_estimate`: ESTIMATIVA de bytes de payload lidos do Firebird
   (G5) - veja a definicao exata logo abaixo.
 - `firebird_time_us`: tempo de chamadas Firebird em microssegundos.
@@ -1843,7 +1858,10 @@ coarse, nao um trace de planner:
   capturado de forma confiavel e o `NOT IN` complexo (e `LIKE` complexo).
   Tornar o gate de comparacao simples observavel fica para o futuro.
 - `UNSUPPORTED_OP`: a forma/operador/tipo de constante do filtro nao e algo
-  que o builder traduz para um predicado Firebird.
+  que o builder traduz para um predicado Firebird, ou uma constante nao cabe
+  na coluna (texto maior que um `VARCHAR(n)`, uma data depois do ano 9999). O
+  scan aplica o filtro as linhas lidas. Quando parte do filtro foi empurrada,
+  essa parte tambem aparece em `pushed_filters`.
 - `ROWID_OR_INVALID_COLUMN`: o filtro mira o rowid virtual ou uma coluna
   fora do schema resolvido.
 - `UNSUPPORTED_PROJECTION_MAPPING`: o indice de coluna projetada do filtro

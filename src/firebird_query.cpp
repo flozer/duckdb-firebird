@@ -117,7 +117,7 @@ struct TranslatedFilter {
     bool exact = false;
 };
 
-bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, const Value &value) {
+bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
     if (!FirebirdCanBindValue(value)) return false;
     if (!desc || value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) return true;
 
@@ -132,12 +132,18 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, const Value &value) {
         return true;
     }
     const auto &text = StringValue::Get(value);
-    if (in_bytes) return text.size() <= limit;
-    idx_t chars = 0;
-    for (const char c : text) {
-        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++chars;
+    // Where the text stops fitting: the byte after `limit` characters.
+    size_t end = 0;
+    for (idx_t units = 0; end < text.size(); ++end) {
+        if (in_bytes || (static_cast<unsigned char>(text[end]) & 0xC0) != 0x80) {
+            if (++units > limit) break;
+        }
     }
-    return chars <= limit;
+    if (end == text.size()) return true;
+    // Spaces at the end don't count in a comparison, so Firebird cuts them.
+    if (desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) return false;
+    value = Value(text.substr(0, end));
+    return true;
 }
 
 static const char *ComparisonToSql(ExpressionType t) {
@@ -154,7 +160,7 @@ static const char *ComparisonToSql(ExpressionType t) {
 
 // `column <op> constant`. Returns an empty predicate when the constant can't
 // travel as a parameter or a safe literal.
-static TranslatedFilter TranslateConstant(const FilterColumn &column, ExpressionType type, const Value &constant,
+static TranslatedFilter TranslateConstant(const FilterColumn &column, ExpressionType type, Value constant,
                                           std::vector<Value> &params_out) {
     TranslatedFilter result;
     const char *op = ComparisonToSql(type);
@@ -192,10 +198,16 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
     const size_t saved = params_out.size();
     std::string list;
     bool exact = true;
-    for (auto &v : values) {
+    for (Value v : values) {
         std::string item;
         if (IsBindableType(v.type())) {
             if (!FirebirdColumnTakes(column.desc, v)) {
+                if (column.desc && column.desc->character_set_id == 3) {
+                    // UNICODE_FSS: Firebird 3 limits the bytes only, so a
+                    // row can hold more characters than declared.
+                    params_out.resize(saved);
+                    return TranslatedFilter();
+                }
                 exact = false;
                 continue;
             }
@@ -234,7 +246,7 @@ public:
 
     TranslatedFilter Finish() {
         TranslatedFilter result;
-        result.exact = exact_;
+        result.exact = exact_ && !open_;
         if (open_) {
             params_.resize(saved_);
         } else {
@@ -475,6 +487,50 @@ static TranslatedFilter TranslateFilter(const FilterColumn &column, const TableF
     }
 }
 
+// Adds what the scan must apply of a filter whose translation is not exact.
+// Of an AND, only the conditions Firebird doesn't fully apply: the scan
+// compares text byte by byte, so checking the others again could drop rows
+// that match by the column's collation.
+#ifdef FIREBIRD_DUCKDB_V2
+static void AddScanFilters(const FilterColumn &column, column_t projected_col, const Expression &expr,
+                           std::vector<FirebirdQueryBuilder::ScanFilter> &out) {
+    if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+        expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+        std::vector<Value> unused;
+        for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) {
+            if (TranslateFilterExpression(column, *child, unused).exact) continue;
+            AddScanFilters(column, projected_col, *child, out);
+        }
+        return;
+    }
+    auto owned = make_shared_ptr<ExpressionFilter>(expr.Copy());
+    const TableFilter *ptr = owned.get();
+    out.push_back({projected_col, ptr, std::move(owned)});
+}
+#endif
+
+static void AddScanFilters(const FilterColumn &column, column_t projected_col, const TableFilter &filter,
+                           std::vector<FirebirdQueryBuilder::ScanFilter> &out) {
+    std::vector<Value> unused;
+#ifdef FIREBIRD_DUCKDB_V2
+    if (filter.filter_type == TableFilterType::EXPRESSION_FILTER) {
+        auto &ef = filter.Cast<ExpressionFilter>();
+        if (ef.expr) {
+            AddScanFilters(column, projected_col, *ef.expr, out);
+            return;
+        }
+    }
+#endif
+    if (filter.filter_type == FB_TFT(CONJUNCTION_AND)) {
+        for (auto &child : filter.Cast<LegacyConjunctionAndFilter>().child_filters) {
+            if (TranslateFilter(column, *child, unused).exact) continue;
+            AddScanFilters(column, projected_col, *child, out);
+        }
+        return;
+    }
+    out.push_back({projected_col, &filter});
+}
+
 // A predicate that touches a Firebird CHARACTER SET NONE text column
 // CANNOT be safely pushed down when `none_encoding != STRICT`: the
 // SqlLiteral we'd emit is UTF-8 (DuckDB's internal encoding), but the
@@ -622,7 +678,7 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
                 r.pushed_filter_sql.push_back(translated.sql);
             }
             if (!translated.exact) {
-                r.scan_filters.push_back({projected_col, &filter});
+                AddScanFilters(column, projected_col, filter, r.scan_filters);
             }
             if (!translated.exact || translated.sql.empty()) {
                 r.residual_filter_indices.push_back(filter_idx);

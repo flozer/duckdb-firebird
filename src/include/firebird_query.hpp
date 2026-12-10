@@ -9,8 +9,9 @@ namespace duckdb {
 
 // Whether Firebird takes `value` as the parameter of a comparison with the
 // column: false for a date Firebird can't hold and for text longer than the
-// column, which fail the whole statement.
-bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, const Value &value);
+// column, which fail the whole statement. When only spaces at the end don't
+// fit, they are cut from `value`.
+bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value);
 
 // Builds the SELECT statement that DuckDB will execute against Firebird,
 // translating projection pushdown (column_ids) and filter pushdown
@@ -28,10 +29,11 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, const Value &value);
 class FirebirdQueryBuilder {
 public:
     // A filter the scan applies itself. `column` indexes column_ids; `filter`
-    // points into the TableFilterSet passed to Build().
+    // points into the TableFilterSet passed to Build(), or to `owned`.
     struct ScanFilter {
         column_t column;
         const TableFilter *filter;
+        shared_ptr<TableFilter> owned = nullptr;
     };
 
     struct Result {
