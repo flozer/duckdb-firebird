@@ -249,10 +249,10 @@ DuckDB behavior.
 
 ## Current Status
 
-Published community release: **v1.5.0** (`INSTALL firebird FROM
+Published community release: **v1.6.0** (`INSTALL firebird FROM
 community`; descriptor merged as
-[duckdb/community-extensions#3840](https://github.com/duckdb/community-extensions/pull/3840)
-on 2026-12-01). The catalog builds and serves each DuckDB line on its own,
+[duckdb/community-extensions#3915](https://github.com/duckdb/community-extensions/pull/3915)
+on 2026-12-08). The catalog builds and serves each DuckDB line on its own,
 so for a while after a merge `INSTALL` on one line can still fetch the
 previous build; the GitHub Release assets (`-duckdb2` suffix for DuckDB
 v2.0) are the same release and can be loaded directly. A community-catalog
