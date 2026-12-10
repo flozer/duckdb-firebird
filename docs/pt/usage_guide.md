@@ -125,9 +125,9 @@ O catalogo Firebird e read-only, a menos que o ATTACH use a opcao
 
 ### Status atual
 
-A versao publica atual do projeto e `v1.5.0`. O pedido de publicacao no
+A versao publica atual do projeto e `v1.6.0`. O pedido de publicacao no
 catalogo DuckDB Community foi mergeado em
-[`duckdb/community-extensions#3840`](https://github.com/duckdb/community-extensions/pull/3840),
+[`duckdb/community-extensions#3915`](https://github.com/duckdb/community-extensions/pull/3915),
 com `repo.ref` fixado no commit do release. O catalogo compila e publica cada
 linha do DuckDB (v1.5.x e v2.0.x) separadamente, entao por um tempo depois do
 merge o `INSTALL firebird FROM community` de uma linha pode ainda baixar o
@@ -136,7 +136,11 @@ build anterior. Confira com
 e, se precisar do build novo na hora, use o asset do release (abaixo; sufixo
 `-duckdb2` para o DuckDB v2.0).
 
-A v1.5.0 adiciona um caminho de escrita opt-in: um ATTACH aberto com
+A v1.6.0 permite que o `firebird_execute` rode `CREATE DATABASE` (fora da
+transacao DuckDB) e passa a ocultar tambem senhas sem aspas na telemetria e
+nos erros.
+
+A v1.5.0 adicionou um caminho de escrita opt-in: um ATTACH aberto com
 `READ_WRITE` permite `firebird_execute(alias, sql)` (uma vez, ou uma vez por
 linha de uma query DuckDB `source`), `INSERT INTO fb.main.T` e escritas em
 lote no Firebird 4+. O ATTACH padrao continua somente leitura. A v1.5.0 tambem

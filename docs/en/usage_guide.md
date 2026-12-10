@@ -123,9 +123,9 @@ catalog.
 
 ### Current status
 
-The current public version of the project is `v1.5.0`. The publishing
+The current public version of the project is `v1.6.0`. The publishing
 request to the DuckDB Community catalog was merged at
-[`duckdb/community-extensions#3840`](https://github.com/duckdb/community-extensions/pull/3840),
+[`duckdb/community-extensions#3915`](https://github.com/duckdb/community-extensions/pull/3915),
 with `repo.ref` pinned to the release commit. The catalog builds and
 publishes each DuckDB line (v1.5.x and v2.0.x) on its own, so for a while
 after a merge `INSTALL firebird FROM community` on one line can still fetch
@@ -134,10 +134,13 @@ the previous build. Check with
 and, if you need the new build at once, use the release asset (below;
 `-duckdb2` suffix for DuckDB v2.0).
 
-v1.5.0 adds an opt-in write path: an ATTACH opened with `READ_WRITE`
+v1.6.0 lets `firebird_execute` run `CREATE DATABASE` (outside the DuckDB
+transaction) and hides unquoted passwords in telemetry and errors too.
+
+v1.5.0 added an opt-in write path: an ATTACH opened with `READ_WRITE`
 allows `firebird_execute(alias, sql)` (once, or once per row of a DuckDB
 `source` query), `INSERT INTO fb.main.T` and batched writes on Firebird 4+.
-The default ATTACH stays read-only. v1.5.0 also adds
+The default ATTACH stays read-only. v1.5.0 also added
 `firebird_query(alias, sql)` (a Firebird `SELECT` run as written) and
 cancels the Firebird request when a DuckDB query is interrupted. See
 `docs/en/function_manual.md` and "Firebird users and grants" below.
