@@ -1,0 +1,67 @@
+# name: test/sql/firebird_scan_filters_fb4.test
+# description: Filters on WITH TIME ZONE and DECFLOAT columns apply (Firebird 4+)
+# group: [firebird]
+
+require firebird
+
+require-env FIREBIRD_RW4_DB
+
+statement ok
+ATTACH '${FIREBIRD_RW4_DB}' AS rw (TYPE firebird, READ_WRITE);
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS4 (
+    ID INTEGER NOT NULL PRIMARY KEY, TZ TIMESTAMP WITH TIME ZONE, TTZ TIME WITH TIME ZONE, DF DECFLOAT(16))');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS4 VALUES
+    (1, '2020-01-01 10:00:00+00', '10:00:00+00', '1.5'),
+    (2, '2021-01-01 10:00:00+00', '11:00:00+00', '2.5'),
+    (3, '2022-01-01 10:00:00+00', '12:00:00+00', '3.5'),
+    (4, NULL, NULL, NULL);
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS4 WHERE TZ = TIMESTAMPTZ '2021-01-01 10:00:00+00';
+----
+2
+
+query IT
+SELECT len(residual_filters), not_pushed_reasons[1] FROM firebird_last_query();
+----
+1	UNSUPPORTED_OP
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS4 WHERE TZ > TIMESTAMPTZ '2020-06-01 00:00:00+00' ORDER BY ID;
+----
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS4 WHERE TZ > TIMESTAMPTZ '2020-06-01 00:00:00+00' ORDER BY TZ LIMIT 1;
+----
+2
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW4_DB}', 'SCAN_FILTERS4') WHERE TZ = TIMESTAMPTZ '2021-01-01 10:00:00+00';
+----
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS4 WHERE TTZ >= TIMETZ '11:00:00+00' ORDER BY ID;
+----
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS4 WHERE ID >= 2 AND TZ < TIMESTAMPTZ '2021-06-01 00:00:00+00';
+----
+2
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS4
+ WHERE DF = '1.500000000000000000000000000000000000000000000000000000000000000000000000000000';
+----
+0
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS4');

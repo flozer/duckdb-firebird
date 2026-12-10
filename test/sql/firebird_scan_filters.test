@@ -1,0 +1,296 @@
+# name: test/sql/firebird_scan_filters.test
+# description: Every WHERE filter applies, whether Firebird can evaluate it or not
+# group: [firebird]
+#
+# DuckDB does not check a filter again once it has handed it to the scan.
+# What the remote SQL can't express, the scan applies to the fetched rows.
+
+require firebird
+
+require-env FIREBIRD_RW_DB
+
+statement ok
+ATTACH '${FIREBIRD_RW_DB}' AS rw (TYPE firebird, READ_WRITE);
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS (
+    ID INTEGER NOT NULL PRIMARY KEY, C VARCHAR(5), CH CHAR(5), L VARCHAR(5) CHARACTER SET WIN1252,
+    D DATE, TS TIMESTAMP, T TIME, B BLOB SUB_TYPE BINARY)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS VALUES
+    (1, 'abc', 'abc', 'abc', '2020-01-01', '2020-01-01 10:00', '10:00', unhex('01')),
+    (2, 'abcde', 'abcde', 'abcde', '2021-01-01', '2021-01-01 10:00', '11:00', unhex('02')),
+    (3, 'ççççç', 'ççççç', 'ççççç', '2022-01-01', '2022-01-01 10:00', '12:00', unhex('00FF')),
+    (4, 'zz', 'zz', 'zz', '2023-01-01', '2023-01-01 10:00', '13:00', unhex('')),
+    (5, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+
+# --- WHERE and ORDER BY ... LIMIT on the same column --------------------------
+#
+# DuckDB adds a filter of its own there, which Firebird can't evaluate. The
+# WHERE must still reach Firebird.
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ID > 2 ORDER BY ID LIMIT 1;
+----
+3
+
+query TI
+SELECT array_to_string(pushed_filters, ' ') LIKE '%"ID" > ?%', len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS') WHERE ID > 2 ORDER BY ID LIMIT 2;
+----
+3
+4
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ID <= 2 ORDER BY ID DESC LIMIT 1;
+----
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ID > 1 AND ID <> 3 ORDER BY ID LIMIT 5;
+----
+2
+4
+5
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE D > DATE '2020-06-01' ORDER BY D LIMIT 1;
+----
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE C > 'b' ORDER BY C LIMIT 1;
+----
+4
+
+# --- Joins: runtime filters on a filtered column ------------------------------
+
+statement ok
+CREATE TABLE keys AS SELECT * FROM (VALUES (1), (2), (3), (4)) t(k);
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS JOIN keys ON ID = k WHERE ID > 2 ORDER BY ID;
+----
+3
+4
+
+# --- Text longer than the column ------------------------------------------------
+#
+# 6 characters fit the bytes Firebird describes for a UTF8 VARCHAR(5), but not
+# the column; 40 characters fit neither.
+
+foreach col C CH L
+
+foreach text abcdef aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE ${col} = '${text}';
+----
+0
+
+query IT
+SELECT len(residual_filters), not_pushed_reasons[1] FROM firebird_last_query();
+----
+1	UNSUPPORTED_OP
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ${col} IN ('abc', '${text}', 'zz') ORDER BY ID;
+----
+1
+4
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ${col} NOT IN ('abc', '${text}') ORDER BY ID;
+----
+2
+3
+4
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ${col} NOT IN ('${text}', '${text}x') ORDER BY ID;
+----
+1
+2
+3
+4
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ${col} <> '${text}' ORDER BY ID;
+----
+1
+2
+3
+4
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ${col} = 'abc' OR ${col} = '${text}' ORDER BY ID;
+----
+1
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE ${col} LIKE '${text}%';
+----
+
+endloop
+
+endloop
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE C < 'abcdef' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE C >= 'abcdef' ORDER BY ID;
+----
+3
+4
+
+# The limit counts characters, not bytes: 5 characters, 10 bytes in UTF-8.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE C = 'ççççç';
+----
+3
+
+query TI
+SELECT array_to_string(pushed_filters, ' ') LIKE '%"C" = ?%', len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+# --- Dates and times Firebird can't hold --------------------------------------
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE D = DATE 'infinity';
+----
+0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE D < DATE 'infinity' ORDER BY ID;
+----
+1
+2
+3
+4
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE TS > TIMESTAMP '10000-01-01 00:00:00';
+----
+0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE D IN (DATE '2020-01-01', DATE '2022-01-01', DATE 'infinity') ORDER BY ID;
+----
+1
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE D NOT IN (DATE '2020-01-01', DATE 'infinity') ORDER BY ID;
+----
+2
+3
+4
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE D < DATE '0044-03-15 (BC)';
+----
+0
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE TS < TIMESTAMP '-infinity';
+----
+0
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE T = TIME '24:00:00';
+----
+0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE T < TIME '24:00:00' ORDER BY ID;
+----
+1
+2
+3
+4
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS') WHERE D < DATE 'infinity' ORDER BY ID;
+----
+1
+2
+3
+4
+
+query I
+SELECT count(*) FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS') WHERE TS > TIMESTAMP '10000-01-01 00:00:00';
+----
+0
+
+query I
+SELECT count(*) FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS') WHERE T = TIME '24:00:00';
+----
+0
+
+# --- Binary BLOB --------------------------------------------------------------
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE B = unhex('00FF');
+----
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE B > unhex('01') ORDER BY ID;
+----
+2
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS') WHERE B = unhex('00FF');
+----
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE B IN (unhex('01'), unhex('')) ORDER BY ID;
+----
+1
+4
+
+# --- The filter column is not in the output, and whole chunks are filtered out --
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DELETE FROM SCAN_FILTERS');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS (ID, C)
+SELECT i, CASE WHEN i > 9000 THEN 'b' ELSE 'a' END FROM range(1, 10001) t(i);
+
+query II
+SELECT count(ID), min(ID) FROM rw.main.SCAN_FILTERS WHERE C > 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+----
+1000	9001
+
+query I
+SELECT count(*) FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS', partitions=4)
+ WHERE C > 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+----
+1000
+
+# --- A filter DuckDB keeps for itself -----------------------------------------
+#
+# DuckDB 2.0.1 stopped with "Mismatch in input vector sizes" on this one: the
+# scan didn't set the size of the vectors it returned.
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS
+ WHERE (C <> 'a' AND C NOT IN ('x', 'y') AND C LIKE 'b%')
+    OR (C LIKE 'x%' OR C NOT IN ('a', 'y') OR C IN ('x', 'y'));
+----
+1000
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS');

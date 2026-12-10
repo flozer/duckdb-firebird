@@ -129,6 +129,9 @@ struct FirebirdColumnDesc {
     // lc_ctype (which we keep at UTF8) before fetch, so the bytes
     // arriving in our buffers are valid UTF-8.
     int16_t character_set_id = -1; // -1 = unknown / not applicable
+    // Declared length of a CHAR / VARCHAR table column: characters, or bytes
+    // for NONE and OCTETS. 0 = unknown.
+    int16_t char_length = 0;
     bool nullable = true;
 };
 

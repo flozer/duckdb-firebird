@@ -37,8 +37,8 @@ static inline bool IsDecfloatType(int16_t sqltype) {
 // We only emit SQL for filters we are *confident* Firebird will accept. The
 // safe set covers the common cases (numerics, dates, strings, BOOLEAN) and
 // matches what DuckDB itself produces in its other scanners. Anything outside
-// the safe set falls through as a "residual" filter that DuckDB re-applies
-// above the scan.
+// the safe set falls through as a "residual" filter, which the scan applies
+// to the fetched rows (Result::scan_filters).
 
 // Whether the value's LogicalType can be safely bound as an input
 // parameter to a Firebird prepared statement (matches the encoding
@@ -51,7 +51,7 @@ static inline bool IsDecfloatType(int16_t sqltype) {
 // Firebird has no unsigned counterpart, so the XSQLVAR for a column
 // or parameter is always signed and our encoder casts to the matching
 // signed width. A UBIGINT > INT64_MAX would silently wrap to a
-// negative value — better to let those filters stay residual in DuckDB.
+// negative value — better to let those filters stay residual.
 static bool IsBindableType(const LogicalType &t) {
     switch (t.id()) {
     case LogicalTypeId::BOOLEAN:
@@ -85,7 +85,7 @@ static bool IsBindableType(const LogicalType &t) {
 // emits a form like '2026-05-25 17:30:00+00' that Firebird's literal
 // parser does not accept uniformly across dialects (FB4 added the type
 // but the literal syntax varies). Filters with TZ literals stay
-// residual in DuckDB until we have a verified bind/literal story
+// residual until we have a verified bind/literal story
 // (tracked in docs/en/roadmap.md "Milestone v0.5").
 static bool SafeLiteralInline(const Value &v, std::string &out) {
     if (v.IsNull()) { out = "NULL"; return true; }
@@ -100,6 +100,46 @@ static bool SafeLiteralInline(const Value &v, std::string &out) {
     }
 }
 
+// The column a filter applies to, as the remote WHERE clause spells it.
+struct FilterColumn {
+    std::string sql;
+    const FirebirdColumnDesc *desc = nullptr;  // null when unknown
+};
+
+// What a filter became in Firebird SQL.
+struct TranslatedFilter {
+    // The predicate to push; empty when there is nothing to push. It never
+    // excludes a row the filter keeps.
+    std::string sql;
+    // False when `sql` keeps rows the filter excludes (or is empty): the
+    // scan must then apply the filter itself, because DuckDB does not check
+    // a filter again once it has handed it to the scan.
+    bool exact = false;
+};
+
+bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, const Value &value) {
+    if (!FirebirdCanBindValue(value)) return false;
+    if (!desc || value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) return true;
+
+    idx_t limit;
+    bool in_bytes = false;
+    if (IsDecfloatType(desc->sqltype)) {
+        limit = 64;  // compared as CAST(... AS VARCHAR(64))
+    } else if ((desc->sqltype == SQL_TEXT || desc->sqltype == SQL_VARYING) && desc->char_length > 0) {
+        limit = static_cast<idx_t>(desc->char_length);
+        in_bytes = desc->character_set_id == 0 || desc->character_set_id == 1;  // NONE, OCTETS
+    } else {
+        return true;
+    }
+    const auto &text = StringValue::Get(value);
+    if (in_bytes) return text.size() <= limit;
+    idx_t chars = 0;
+    for (const char c : text) {
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++chars;
+    }
+    return chars <= limit;
+}
+
 static const char *ComparisonToSql(ExpressionType t) {
     switch (t) {
     case ExpressionType::COMPARE_EQUAL:           return "=";
@@ -112,6 +152,106 @@ static const char *ComparisonToSql(ExpressionType t) {
     }
 }
 
+// `column <op> constant`. Returns an empty predicate when the constant can't
+// travel as a parameter or a safe literal.
+static TranslatedFilter TranslateConstant(const FilterColumn &column, ExpressionType type, const Value &constant,
+                                          std::vector<Value> &params_out) {
+    TranslatedFilter result;
+    const char *op = ComparisonToSql(type);
+    if (!op) return result;
+    if (IsBindableType(constant.type())) {
+        if (!FirebirdColumnTakes(column.desc, constant)) return result;
+        result.sql = column.sql + " " + op + " ?";
+        result.exact = true;
+        params_out.push_back(constant);
+        return result;
+    }
+    // Fallback for types we can safely stringify (HUGEINT, DECIMAL) but
+    // don't yet support as bind parameters. Strings always parametrise.
+    std::string lit;
+    if (SafeLiteralInline(constant, lit)) {
+        result.sql = column.sql + " " + op + " " + lit;
+        result.exact = true;
+    }
+    return result;
+}
+
+// `column IN (values)`. A value Firebird can't take (text longer than the
+// column, an infinite date) can't be in the column either: the others are
+// pushed, and the scan checks the whole list.
+static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Value> &values,
+                                    std::vector<Value> &params_out) {
+    TranslatedFilter result;
+    if (values.empty()) {
+        // `WHERE col IN ()` is unsatisfiable: push a predicate that
+        // guarantees zero rows without fetching any.
+        result.sql = "(1=0)";
+        result.exact = true;
+        return result;
+    }
+    const size_t saved = params_out.size();
+    std::string list;
+    bool exact = true;
+    for (auto &v : values) {
+        std::string item;
+        if (IsBindableType(v.type())) {
+            if (!FirebirdColumnTakes(column.desc, v)) {
+                exact = false;
+                continue;
+            }
+            item = "?";
+            params_out.push_back(v);
+        } else if (!SafeLiteralInline(v, item)) {
+            params_out.resize(saved);
+            return TranslatedFilter();
+        }
+        if (!list.empty()) list += ", ";
+        list += item;
+    }
+    if (list.empty()) return result;
+    result.sql = column.sql + " IN (" + list + ")";
+    result.exact = exact;
+    return result;
+}
+
+// Combines the translations of an AND / OR filter's children.
+class ConjunctionBuilder {
+public:
+    ConjunctionBuilder(bool is_and, std::vector<Value> &params) : is_and_(is_and), params_(params), saved_(params.size()) {
+    }
+
+    void Add(const TranslatedFilter &child) {
+        exact_ = exact_ && child.exact;
+        if (child.sql.empty()) {
+            // AND: the other children still narrow the rows. OR: this child
+            // may keep any row, so nothing can be pushed.
+            open_ = open_ || !is_and_;
+            return;
+        }
+        if (!sql_.empty()) sql_ += is_and_ ? " AND " : " OR ";
+        sql_ += "(" + child.sql + ")";
+    }
+
+    TranslatedFilter Finish() {
+        TranslatedFilter result;
+        result.exact = exact_;
+        if (open_) {
+            params_.resize(saved_);
+        } else {
+            result.sql = std::move(sql_);
+        }
+        return result;
+    }
+
+private:
+    const bool is_and_;
+    std::vector<Value> &params_;
+    const size_t saved_;
+    std::string sql_;
+    bool exact_ = true;
+    bool open_ = false;
+};
+
 #ifdef FIREBIRD_DUCKDB_V2
 
 // ---------------------------------------------------------------------------
@@ -123,7 +263,8 @@ static const char *ComparisonToSql(ExpressionType t) {
 // FilterCombiner). Every predicate the planner pushes as a non-optional
 // filter is our responsibility — DuckDB only re-applies filters lifted
 // back out via supports_pushdown_type and optional-wrapped ones — so we
-// must decompile the shapes the FilterCombiner creates into Firebird SQL:
+// decompile the shapes the FilterCombiner creates into Firebird SQL, and
+// the scan applies the rest (FirebirdQueryBuilder::Result::scan_filters):
 //   * comparisons col <op> const (also flipped const <op> col)
 //   * comparisons over a cast of the column (mirrors projection casts,
 //     e.g. DECFLOAT→VARCHAR(64); we push the same CAST to Firebird so the
@@ -131,8 +272,8 @@ static const char *ComparisonToSql(ExpressionType t) {
 //   * IS NULL / IS NOT NULL checks
 //   * IN-lists (COMPARE_IN operator expressions)
 //   * AND / OR conjunctions of the above
-// Anything else stays residual (optional filters do too — DuckDB still
-// re-checks those, so skipping them is always safe).
+// Anything else stays residual. Optional filters (the runtime ones of a
+// join or of ORDER BY ... LIMIT) are skipped: DuckDB checks them again.
 // ---------------------------------------------------------------------------
 
 // Whether `expr` denotes the scanned column: the BoundReference placeholder
@@ -165,10 +306,8 @@ static bool TryGetConstant(const Expression &expr, Value &out) {
 
 // Translate `col <op> const` / `const <op> col` (v2.0 comparison expressions
 // are function expressions; BoundComparisonExpression is a helper facade).
-static bool TranslateComparison(const std::string &column_name,
-                                const Expression &expr,
-                                std::string &out,
-                                std::vector<Value> &params_out) {
+static TranslatedFilter TranslateComparison(const FilterColumn &column, const Expression &expr,
+                                            std::vector<Value> &params_out) {
     auto &cmp = expr.Cast<BoundFunctionExpression>();
     auto &left = BoundComparisonExpression::Left(cmp);
     auto &right = BoundComparisonExpression::Right(cmp);
@@ -176,132 +315,83 @@ static bool TranslateComparison(const std::string &column_name,
 
     Value constant;
     bool col_on_left = IsColumnSubject(left);
-    if (col_on_left == IsColumnSubject(right)) return false;
+    if (col_on_left == IsColumnSubject(right)) return TranslatedFilter();
     if (col_on_left) {
-        if (!TryGetConstant(right, constant)) return false;
+        if (!TryGetConstant(right, constant)) return TranslatedFilter();
     } else {
-        if (!TryGetConstant(left, constant)) return false;
+        if (!TryGetConstant(left, constant)) return TranslatedFilter();
         type = FlipComparisonExpression(type);
     }
-    const char *op = ComparisonToSql(type);
-    if (!op) return false;
     if (constant.IsNull()) {
         // `x <op> NULL` is never true — DuckDB plans it away; refuse so we
         // never emit a predicate Firebird would read as an IS-NOT-NULL.
-        return false;
+        return TranslatedFilter();
     }
-    if (IsBindableType(constant.type()) && FirebirdCanBindValue(constant)) {
-        out = column_name + " " + op + " ?";
-        params_out.push_back(constant);
-        return true;
-    }
-    // Fallback for types we can safely stringify (HUGEINT, DECIMAL) but
-    // don't yet support as bind parameters. Strings always parametrise.
-    std::string lit;
-    if (SafeLiteralInline(constant, lit)) {
-        out = column_name + " " + op + " " + lit;
-        return true;
-    }
-    return false;
+    return TranslateConstant(column, type, constant, params_out);
 }
 
 // Translate an IN-list over the column (operator expression COMPARE_IN).
-static bool TranslateInList(const std::string &column_name,
-                            const BoundOperatorExpression &op,
-                            std::string &out,
-                            std::vector<Value> &params_out) {
-    if (op.GetChildren().size() < 2) return false;
-    if (!IsColumnSubject(*op.GetChildren()[0])) return false;
+static TranslatedFilter TranslateInList(const FilterColumn &column, const BoundOperatorExpression &op,
+                                        std::vector<Value> &params_out) {
+    if (op.GetChildren().size() < 2) return TranslatedFilter();
+    if (!IsColumnSubject(*op.GetChildren()[0])) return TranslatedFilter();
 
-    std::vector<Value> values;
+    vector<Value> values;
     for (size_t i = 1; i < op.GetChildren().size(); ++i) {
         Value v;
-        if (!TryGetConstant(*op.GetChildren()[i], v)) return false;
-        if (v.IsNull()) return false;   // NULL in IN-list: leave to DuckDB
+        if (!TryGetConstant(*op.GetChildren()[i], v)) return TranslatedFilter();
+        if (v.IsNull()) return TranslatedFilter();   // NULL in IN-list: leave to DuckDB
         values.push_back(std::move(v));
     }
-    if (values.empty()) {
-        out = "(1=0)";
-        return true;
-    }
-    const size_t saved = params_out.size();
-    std::string acc = column_name + " IN (";
-    for (size_t i = 0; i < values.size(); ++i) {
-        if (i) acc += ", ";
-        if (IsBindableType(values[i].type()) && FirebirdCanBindValue(values[i])) {
-            acc += "?";
-            params_out.push_back(values[i]);
-            continue;
-        }
-        std::string lit;
-        if (!SafeLiteralInline(values[i], lit)) {
-            params_out.resize(saved);
-            return false;
-        }
-        acc += lit;
-    }
-    acc += ")";
-    out = acc;
-    return true;
+    return TranslateIn(column, values, params_out);
 }
 
 // Recursively decompile a bound filter expression into a Firebird WHERE
-// fragment. Returns false when the shape is unsupported (caller marks the
-// filter residual).
-static bool TranslateFilterExpression(const std::string &column_name,
-                                      const Expression &expr,
-                                      std::string &out,
-                                      std::vector<Value> &params_out) {
+// fragment.
+static TranslatedFilter TranslateFilterExpression(const FilterColumn &column, const Expression &expr,
+                                                  std::vector<Value> &params_out) {
+    TranslatedFilter result;
     switch (expr.GetExpressionClass()) {
-    case ExpressionClass::BOUND_FUNCTION: {
-        if (BoundComparisonExpression::IsComparison(expr)) {
-            return TranslateComparison(column_name, expr, out, params_out);
+    case ExpressionClass::BOUND_FUNCTION:
+        if (ExpressionFilter::IsRootOptionalExpression(expr)) {
+            result.exact = true;  // nothing to push, nothing to check
+            return result;
         }
-        return false;
-    }
+        if (BoundComparisonExpression::IsComparison(expr)) {
+            return TranslateComparison(column, expr, params_out);
+        }
+        return result;
     case ExpressionClass::BOUND_OPERATOR: {
         auto &op = expr.Cast<BoundOperatorExpression>();
         switch (op.GetExpressionType()) {
         case ExpressionType::COMPARE_IN:
-            return TranslateInList(column_name, op, out, params_out);
+            return TranslateInList(column, op, params_out);
         case ExpressionType::OPERATOR_IS_NULL:
-        case ExpressionType::OPERATOR_IS_NOT_NULL: {
-            if (op.GetChildren().size() != 1) return false;
-            if (!IsColumnSubject(*op.GetChildren()[0])) return false;
-            out = column_name +
-                  (op.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL
-                       ? " IS NULL"
-                       : " IS NOT NULL");
-            return true;
-        }
+        case ExpressionType::OPERATOR_IS_NOT_NULL:
+            if (op.GetChildren().size() != 1) return result;
+            if (!IsColumnSubject(*op.GetChildren()[0])) return result;
+            result.sql = column.sql +
+                         (op.GetExpressionType() == ExpressionType::OPERATOR_IS_NULL
+                              ? " IS NULL"
+                              : " IS NOT NULL");
+            result.exact = true;
+            return result;
         default:
-            return false;
+            return result;
         }
     }
     case ExpressionClass::BOUND_CONJUNCTION: {
         auto &conj = expr.Cast<BoundConjunctionExpression>();
         const bool is_and = conj.GetExpressionType() == ExpressionType::CONJUNCTION_AND;
-        const bool is_or  = conj.GetExpressionType() == ExpressionType::CONJUNCTION_OR;
-        if (!is_and && !is_or) return false;
-        std::string acc;
-        // Snapshot the params accumulator so an unsupported child can
-        // roll back any params siblings already pushed for this branch.
-        const size_t saved = params_out.size();
-        const char *sep = is_and ? " AND " : " OR ";
+        if (!is_and && conj.GetExpressionType() != ExpressionType::CONJUNCTION_OR) return result;
+        ConjunctionBuilder builder(is_and, params_out);
         for (auto &child : conj.GetChildren()) {
-            std::string part;
-            if (!TranslateFilterExpression(column_name, *child, part, params_out)) {
-                params_out.resize(saved);
-                return false;
-            }
-            if (!acc.empty()) acc += sep;
-            acc += "(" + part + ")";
+            builder.Add(TranslateFilterExpression(column, *child, params_out));
         }
-        out = acc;
-        return !out.empty();
+        return builder.Finish();
     }
     default:
-        return false;
+        return result;
     }
 }
 #endif  // FIREBIRD_DUCKDB_V2 (v2.0 expression decompilation)
@@ -320,128 +410,68 @@ using LegacyOptionalFilter = OptionalFilter;
 #define FB_TFT(name) TableFilterType::LEGACY_##name
 #endif
 
-// Recursively try to translate a TableFilter on `column_name`. Writes the
-// SQL fragment into `out` and any bindable constants into `params_out` on
-// success. Returns true on success; on failure (unsupported shape or
-// non-bindable constant) `out` / `params_out` are left in an
-// indeterminate state and the caller marks the filter residual.
+// Recursively translate a TableFilter on `column`, appending its bindable
+// constants to `params_out` in the order of the `?` placeholders.
 //
-// Why we never fall back to literal interpolation here: mixing bound and
-// inlined values in the same prepared statement is awkward (we'd need a
-// second branch in the encoder, and CHARACTER SET NONE strings would
-// still be a foot-gun on Firebird's side). Cleaner to either fully
-// parameterise the predicate or to leave the whole thing residual.
-static bool TranslateFilter(const std::string &column_name,
-                            const TableFilter &filter,
-                            std::string &out,
-                            std::vector<Value> &params_out) {
+// Why strings never fall back to literal interpolation here: CHARACTER SET
+// NONE strings would be a foot-gun on Firebird's side. A predicate is either
+// fully parameterised or left to the scan.
+static TranslatedFilter TranslateFilter(const FilterColumn &column, const TableFilter &filter,
+                                        std::vector<Value> &params_out) {
+    TranslatedFilter result;
     switch (filter.filter_type) {
 #ifdef FIREBIRD_DUCKDB_V2
     case TableFilterType::EXPRESSION_FILTER: {
         // v2.0 runtime shape: the planner pushes bound expressions.
         auto &ef = filter.Cast<ExpressionFilter>();
-        if (!ef.expr) return false;
-        return TranslateFilterExpression(column_name, *ef.expr, out, params_out);
+        if (!ef.expr) return result;
+        return TranslateFilterExpression(column, *ef.expr, params_out);
     }
 #endif
     case FB_TFT(IS_NULL):
-        out = column_name + " IS NULL";
-        return true;
+        result.sql = column.sql + " IS NULL";
+        result.exact = true;
+        return result;
     case FB_TFT(IS_NOT_NULL):
-        out = column_name + " IS NOT NULL";
-        return true;
+        result.sql = column.sql + " IS NOT NULL";
+        result.exact = true;
+        return result;
     case FB_TFT(CONSTANT_COMPARISON): {
         auto &c = filter.Cast<LegacyConstantFilter>();
-        const char *op = ComparisonToSql(c.comparison_type);
-        if (!op) return false;
-        if (IsBindableType(c.constant.type()) && FirebirdCanBindValue(c.constant)) {
-            out = column_name + " " + op + " ?";
-            params_out.push_back(c.constant);
-            return true;
-        }
-        // Fallback for types we can safely stringify (HUGEINT, DECIMAL,
-        // TIMESTAMP_TZ) but don't yet support as bind parameters. Strings
-        // are *not* in this fallback — they always parametrise.
-        std::string lit;
-        if (SafeLiteralInline(c.constant, lit)) {
-            out = column_name + " " + op + " " + lit;
-            return true;
-        }
-        return false;
+        return TranslateConstant(column, c.comparison_type, c.constant, params_out);
     }
     case FB_TFT(CONJUNCTION_AND): {
-        auto &c = filter.Cast<LegacyConjunctionAndFilter>();
-        std::string acc;
-        // Snapshot the params accumulator so an unsupported child can
-        // roll back any params siblings already pushed for this branch.
-        const size_t saved = params_out.size();
-        for (auto &child : c.child_filters) {
-            std::string part;
-            if (!TranslateFilter(column_name, *child, part, params_out)) {
-                params_out.resize(saved);
-                return false;
-            }
-            if (!acc.empty()) acc += " AND ";
-            acc += "(" + part + ")";
+        ConjunctionBuilder builder(true, params_out);
+        for (auto &child : filter.Cast<LegacyConjunctionAndFilter>().child_filters) {
+            builder.Add(TranslateFilter(column, *child, params_out));
         }
-        out = acc;
-        return !out.empty();
+        return builder.Finish();
     }
     case FB_TFT(CONJUNCTION_OR): {
-        auto &c = filter.Cast<LegacyConjunctionOrFilter>();
-        std::string acc;
-        const size_t saved = params_out.size();
-        for (auto &child : c.child_filters) {
-            std::string part;
-            if (!TranslateFilter(column_name, *child, part, params_out)) {
-                params_out.resize(saved);
-                return false;
-            }
-            if (!acc.empty()) acc += " OR ";
-            acc += "(" + part + ")";
+        ConjunctionBuilder builder(false, params_out);
+        for (auto &child : filter.Cast<LegacyConjunctionOrFilter>().child_filters) {
+            builder.Add(TranslateFilter(column, *child, params_out));
         }
-        out = acc;
-        return !out.empty();
+        return builder.Finish();
     }
-    case FB_TFT(IN_FILTER): {
-        auto &c = filter.Cast<LegacyInFilter>();
-        if (c.values.empty()) {
-            // `WHERE col IN ()` is unsatisfiable — emit something that
-            // guarantees zero rows without round-tripping every literal.
-            out = "(1=0)";
-            return true;
-        }
-        const size_t saved = params_out.size();
-        std::string acc = column_name + " IN (";
-        for (size_t i = 0; i < c.values.size(); ++i) {
-            if (i) acc += ", ";
-            if (IsBindableType(c.values[i].type()) && FirebirdCanBindValue(c.values[i])) {
-                acc += "?";
-                params_out.push_back(c.values[i]);
-                continue;
-            }
-            std::string lit;
-            if (!SafeLiteralInline(c.values[i], lit)) {
-                params_out.resize(saved);
-                return false;
-            }
-            acc += lit;
-        }
-        acc += ")";
-        out = acc;
-        return true;
-    }
+    case FB_TFT(IN_FILTER):
+        return TranslateIn(column, filter.Cast<LegacyInFilter>().values, params_out);
     case FB_TFT(OPTIONAL_FILTER): {
         // "Optional" means DuckDB will still re-check this filter, so
-        // pushing it down is a pure win when we *can*. Unwrap and try the
-        // child; if we can't translate it, just signal "not pushed" — no
-        // correctness impact (DuckDB still applies it).
+        // pushing it down is a pure win when we *can*, and there is nothing
+        // left to check when we can't.
         auto &c = filter.Cast<LegacyOptionalFilter>();
-        if (!c.child_filter) return false;
-        return TranslateFilter(column_name, *c.child_filter, out, params_out);
+        if (c.child_filter) result.sql = TranslateFilter(column, *c.child_filter, params_out).sql;
+        result.exact = true;
+        return result;
     }
+    case FB_TFT(DYNAMIC_FILTER):
+        // The moving bound of an ORDER BY ... LIMIT. The sort above the scan
+        // enforces it; its value is not known yet when the scan starts.
+        result.exact = true;
+        return result;
     default:
-        return false;  // unsupported: re-evaluated in DuckDB
+        return result;  // unsupported: the scan applies it
     }
 }
 
@@ -548,6 +578,8 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
                 r.residual_filter_indices.push_back(filter_idx++);
                 r.residual_filter_reasons.push_back(
                     "UNSUPPORTED_PROJECTION_MAPPING");
+                // The scan can't apply it either, and fails on it.
+                r.scan_filters.push_back({projected_col, &filter});
                 continue;
             }
             column_t source_col = column_ids[projected_col];
@@ -555,15 +587,17 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
                 source_col >= all_column_names.size()) {
                 r.residual_filter_indices.push_back(filter_idx++);
                 r.residual_filter_reasons.push_back("ROWID_OR_INVALID_COLUMN");
+                r.scan_filters.push_back({projected_col, &filter});
                 continue;
             }
             // CHARACTER SET NONE text + caller is transcoding bytes
-            // client-side: drop the predicate and let DuckDB filter
+            // client-side: drop the predicate and let the scan filter
             // post-transcode. See IsNoneTextColumnGated() comment.
             if (column_descs && source_col < column_descs->size() &&
                 IsNoneTextColumnGated((*column_descs)[source_col], none_encoding)) {
                 r.residual_filter_indices.push_back(filter_idx++);
                 r.residual_filter_reasons.push_back("NONE_CHARSET");
+                r.scan_filters.push_back({projected_col, &filter});
                 continue;
             }
             // DECFLOAT is exposed to DuckDB as VARCHAR and projected as
@@ -572,29 +606,25 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
             // (DECFLOAT) while DuckDB believes the column is text — e.g.
             // `D16 = '123.450'` should be FALSE under text semantics but a
             // raw `"D16" = ?` bind would let Firebird accept the numerically
-            // equal 123.45. Pushed filters are not necessarily re-checked by
-            // DuckDB, so the bind expression must mirror the projection.
-            std::string filter_col_expr;
-            if (column_descs && source_col < column_descs->size() &&
-                IsDecfloatType((*column_descs)[source_col].sqltype)) {
-                filter_col_expr = "CAST(" +
-                                  QuoteIdent(all_column_names[source_col]) +
-                                  " AS VARCHAR(64))";
-            } else {
-                filter_col_expr = QuoteIdent(all_column_names[source_col]);
+            // equal 123.45. Nobody checks a pushed filter again, so the bind
+            // expression must mirror the projection.
+            FilterColumn column;
+            column.sql = QuoteIdent(all_column_names[source_col]);
+            if (column_descs && source_col < column_descs->size()) {
+                column.desc = &(*column_descs)[source_col];
+                if (IsDecfloatType(column.desc->sqltype)) {
+                    column.sql = "CAST(" + column.sql + " AS VARCHAR(64))";
+                }
             }
-            std::string frag;
-            // Snapshot the params accumulator: if the filter can't be
-            // fully parametrised the partial bindings have to roll back
-            // so we don't ship a mismatched (params.size() != '?' count)
-            // statement to the server.
-            const size_t saved_params = r.params.size();
-            if (TranslateFilter(filter_col_expr, filter,
-                                frag, r.params)) {
-                conds.push_back("(" + frag + ")");
-                r.pushed_filter_sql.push_back(frag);
-            } else {
-                r.params.resize(saved_params);
+            const auto translated = TranslateFilter(column, filter, r.params);
+            if (!translated.sql.empty()) {
+                conds.push_back("(" + translated.sql + ")");
+                r.pushed_filter_sql.push_back(translated.sql);
+            }
+            if (!translated.exact) {
+                r.scan_filters.push_back({projected_col, &filter});
+            }
+            if (!translated.exact || translated.sql.empty()) {
                 r.residual_filter_indices.push_back(filter_idx);
                 r.residual_filter_reasons.push_back("UNSUPPORTED_OP");
             }

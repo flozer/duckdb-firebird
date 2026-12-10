@@ -112,7 +112,10 @@ The reasons are factual and coarse, not a planner trace:
   builder-level view, so it does surface the NONE gate for simple
   comparisons that the post-run telemetry cannot see.
 - `UNSUPPORTED_OP` — the filter shape/operator/constant type is not one the
-  builder translates to a Firebird predicate.
+  builder translates to a Firebird predicate, or a constant does not fit the
+  column (text longer than a `VARCHAR(n)`, a date past the year 9999). The
+  scan applies the filter to the rows it fetched. When part of the filter was
+  pushed, that part is in `pushed_filters` too.
 - `ROWID_OR_INVALID_COLUMN` — the filter targets the virtual rowid or a
   column outside the resolved schema.
 - `UNSUPPORTED_PROJECTION_MAPPING` — the filter's projected column index
@@ -125,7 +128,7 @@ The codes above are a stable API. Each maps to one factual remedy:
 | Reason | Meaning | Remedy |
 |---|---|---|
 | `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed: either the flag is off (all text filters gated), the column is a NONE text BLOB, or — with `none_pushdown=true` — a literal has no byte in the target encoding. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (`firebird_scan` parameter / ATTACH option) to push `=` / IN over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` always stay client-side. Confirm with `firebird_explain_pushdown` / `firebird_last_query()`. |
-| `UNSUPPORTED_OP` | The filter operator, shape, or constant type has no Firebird SQL translation yet. | Simplify the predicate or accept DuckDB-side filtering for that term. |
+| `UNSUPPORTED_OP` | The filter operator, shape, or constant type has no Firebird SQL translation yet, or the constant does not fit the column. | Simplify the predicate or accept DuckDB-side filtering for that term. |
 | `ROWID_OR_INVALID_COLUMN` | The filter targets the virtual `rowid` or a column outside the resolved schema. | Filter on real columns instead of `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | The filter's projected column index could not be mapped back to a source column. | Check the query's column list / projection shape. |
 

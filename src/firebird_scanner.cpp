@@ -14,12 +14,15 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/optional_idx.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
 #include "firebird_client.hpp"
@@ -147,6 +150,10 @@ struct FirebirdLocalState : public LocalTableFunctionState {
     // column_id) and then ReferenceColumns into the caller's chunk
     // using projection_ids.
     DataChunk fetch_chunk;
+    // The filters Firebird does not (fully) apply, ANDed, over fetch_chunk.
+    // Null when the remote SQL applies them all.
+    unique_ptr<Expression> scan_filter;
+    unique_ptr<ExpressionExecutor> scan_filter_executor;
     bool exhausted = false;
     // Phase 2 Chunk C - observability: pulled from the pool lease at
     // InitLocal time. connection_reused stays false for the direct
@@ -248,7 +255,7 @@ bool DatabaseCharsetIsNone(FirebirdConnection &conn) {
 // normalisation and the NONE-charset → BLOB override live in exactly one place.
 static std::pair<FirebirdColumnDesc, LogicalType> MapFirebirdColumn(
     std::string name, int16_t field_type, int16_t sub_type, int16_t scale,
-    int16_t length, int16_t charset_id, int16_t null_flag,
+    int16_t length, int16_t charset_id, int16_t null_flag, int16_t char_length,
     NoneEncoding none_encoding, bool numeric_widen_int64) {
     FirebirdColumnDesc desc;
     desc.name             = std::move(name);
@@ -257,6 +264,7 @@ static std::pair<FirebirdColumnDesc, LogicalType> MapFirebirdColumn(
     desc.sqlscale         = scale;
     desc.sqllen           = length;
     desc.character_set_id = charset_id;
+    desc.char_length      = char_length;
     // RDB$NULL_FLAG: 1 means NOT NULL; absent / 0 means nullable.
     desc.nullable         = (null_flag != 1);
 
@@ -334,7 +342,8 @@ void LoadTableSchema(FirebirdConnection &conn,
         "       COALESCE(f.RDB$FIELD_SCALE, 0), "
         "       COALESCE(f.RDB$FIELD_LENGTH, 0), "
         "       COALESCE(f.RDB$CHARACTER_SET_ID, -1), "
-        "       COALESCE(rf.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0) "
+        "       COALESCE(rf.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0), "
+        "       COALESCE(f.RDB$CHARACTER_LENGTH, f.RDB$FIELD_LENGTH, 0) "
         "  FROM RDB$RELATION_FIELDS rf "
         "  JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE "
         " WHERE rf.RDB$RELATION_NAME = " + SqlLiteral(upper) + " "
@@ -345,7 +354,7 @@ void LoadTableSchema(FirebirdConnection &conn,
         auto mapped = MapFirebirdColumn(
             cursor->GetText(0), cursor->GetShort(1), cursor->GetShort(2),
             cursor->GetShort(3), cursor->GetShort(4), cursor->GetShort(5),
-            cursor->GetShort(6), none_encoding, numeric_widen_int64);
+            cursor->GetShort(6), cursor->GetShort(7), none_encoding, numeric_widen_int64);
         out_names.push_back(mapped.first.name);
         out_types.push_back(mapped.second);
         out_descs.push_back(std::move(mapped.first));
@@ -378,6 +387,7 @@ duckdb::vector<FirebirdTableSchema> LoadAllTableSchemas(
         "       COALESCE(f.RDB$FIELD_LENGTH, 0), "
         "       COALESCE(f.RDB$CHARACTER_SET_ID, -1), "
         "       COALESCE(rf.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0), "
+        "       COALESCE(f.RDB$CHARACTER_LENGTH, f.RDB$FIELD_LENGTH, 0), "
         "       r.RDB$VIEW_BLR IS NOT NULL "
         "  FROM RDB$RELATION_FIELDS rf "
         "  JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE "
@@ -396,11 +406,11 @@ duckdb::vector<FirebirdTableSchema> LoadAllTableSchemas(
         auto mapped = MapFirebirdColumn(
             cursor->GetText(1), cursor->GetShort(2), cursor->GetShort(3),
             cursor->GetShort(4), cursor->GetShort(5), cursor->GetShort(6),
-            cursor->GetShort(7), none_encoding, numeric_widen_int64);
+            cursor->GetShort(7), cursor->GetShort(8), none_encoding, numeric_widen_int64);
         if (!current || current->table_name != rel) {
             FirebirdTableSchema ts;
             ts.table_name = rel;
-            ts.is_view = cursor->GetBool(8);
+            ts.is_view = cursor->GetBool(9);
             result.push_back(std::move(ts));
             current = &result.back();
         }
@@ -1278,6 +1288,22 @@ static bool OpenNextPartitionCursor(ClientContext &ctx,
         offset_to_push,
         pagination_order_by);
 
+    // Every partition gets the same filters, so one executor per worker.
+    if (!local.scan_filter_executor) {
+        for (const auto &f : query.scan_filters) {
+            const auto cid = gstate.column_ids[f.column];
+            const auto type = cid == COLUMN_IDENTIFIER_ROW_ID ? LogicalType(LogicalType::BIGINT) : bind.column_types[cid];
+            auto expr = f.filter->ToExpression(BoundReferenceExpression(type, f.column));
+            local.scan_filter = local.scan_filter
+                ? make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND,
+                                                        std::move(local.scan_filter), std::move(expr))
+                : std::move(expr);
+        }
+        if (local.scan_filter) {
+            local.scan_filter_executor = make_uniq<ExpressionExecutor>(ctx, *local.scan_filter);
+        }
+    }
+
     // Append extra-predicate params to the builder's params, preserving
     // positional order. The Firebird wire protocol resolves `?` slots
     // strictly in textual order, so any predicate spliced into the
@@ -1453,9 +1479,11 @@ static bool OpenNextPartitionCursor(ClientContext &ctx,
     return true;
 }
 
-static void FirebirdScanFunction(ClientContext &ctx,
-                                 TableFunctionInput &data,
-                                 DataChunk &output) {
+// Fetches one chunk. Returns false when it had rows and the scan filters
+// removed all of them: an empty chunk would tell DuckDB the scan is over.
+static bool FirebirdScanChunk(ClientContext &ctx,
+                              TableFunctionInput &data,
+                              DataChunk &output) {
     auto &local  = data.local_state->Cast<FirebirdLocalState>();
     auto &bind   = data.bind_data->Cast<FirebirdBindData>();
     auto &gstate = data.global_state->Cast<FirebirdGlobalState>();
@@ -1607,6 +1635,13 @@ static void FirebirdScanFunction(ClientContext &ctx,
         obs->UpdateTotalTimeUs();
     }
 
+    if (local.scan_filter_executor && row > 0) {
+        SelectionVector selected(STANDARD_VECTOR_SIZE);
+        const idx_t count = local.scan_filter_executor->SelectExpression(local.fetch_chunk, selected);
+        if (count == 0) return false;
+        if (count < row) local.fetch_chunk.Slice(selected, count);
+    }
+
     if (gstate.projection_ids.empty()) {
         // No projection list — caller wants every fetched column.
         output.Reference(local.fetch_chunk);
@@ -1614,6 +1649,14 @@ static void FirebirdScanFunction(ClientContext &ctx,
         duckdb::vector<column_t> proj(gstate.projection_ids.begin(),
                                       gstate.projection_ids.end());
         output.ReferenceColumns(local.fetch_chunk, proj);
+    }
+    return true;
+}
+
+static void FirebirdScanFunction(ClientContext &ctx,
+                                 TableFunctionInput &data,
+                                 DataChunk &output) {
+    while (!FirebirdScanChunk(ctx, data, output)) {
     }
 }
 
@@ -2653,17 +2696,28 @@ static void FirebirdScanPushdownComplexFilter(
                     ++it;
                     continue;
                 }
+                // Firebird gets the values the column can hold. If others
+                // are left out, DuckDB still checks the whole list.
+                const FirebirdColumnDesc *desc =
+                    src < bind.column_descs.size() ? &bind.column_descs[src] : nullptr;
                 FirebirdBindData::ExtraPredicate ep;
                 std::string sql = col_expr(src) + " NOT IN (";
-                for (size_t i = 0; i < values.size(); ++i) {
-                    if (i) sql += ", ";
-                    sql += "?";
+                for (auto &value : values) {
+                    if (!FirebirdColumnTakes(desc, value)) continue;
+                    sql += ep.params.empty() ? "?" : ", ?";
+                    ep.params.push_back(value);
                 }
                 sql += ")";
-                ep.sql    = std::move(sql);
-                ep.params = std::move(values);
-                bind.extra_predicates.push_back(std::move(ep));
-                it = filters.erase(it);
+                const bool all_pushed = ep.params.size() == values.size();
+                if (!ep.params.empty()) {
+                    ep.sql = std::move(sql);
+                    bind.extra_predicates.push_back(std::move(ep));
+                }
+                if (all_pushed) {
+                    it = filters.erase(it);
+                } else {
+                    ++it;
+                }
                 continue;
             }
         }

@@ -7,13 +7,18 @@
 
 namespace duckdb {
 
+// Whether Firebird takes `value` as the parameter of a comparison with the
+// column: false for a date Firebird can't hold and for text longer than the
+// column, which fail the whole statement.
+bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, const Value &value);
+
 // Builds the SELECT statement that DuckDB will execute against Firebird,
 // translating projection pushdown (column_ids) and filter pushdown
 // (TableFilterSet) into native Firebird SQL.
 //
-// Filters that can't be expressed in Firebird SQL stay in DuckDB and are
-// reapplied above the scan (the bind data records which filters were
-// consumed so the caller knows what to drop from the planner).
+// DuckDB does not check a filter again once it has handed it to the scan. A
+// filter that can't be fully expressed in Firebird SQL is returned in
+// Result::scan_filters, and the scan must apply it to the rows it fetched.
 //
 // Text columns whose Firebird CHARACTER SET is NONE (character_set_id == 0)
 // are special-cased: when `none_encoding != STRICT`, any predicate that
@@ -22,10 +27,19 @@ namespace duckdb {
 // compare equal to raw CP1252 / Latin-1 bytes server-side.
 class FirebirdQueryBuilder {
 public:
+    // A filter the scan applies itself. `column` indexes column_ids; `filter`
+    // points into the TableFilterSet passed to Build().
+    struct ScanFilter {
+        column_t column;
+        const TableFilter *filter;
+    };
+
     struct Result {
         std::string sql;
+        std::vector<ScanFilter> scan_filters;
         // Indices into the original filter set that were *not* pushed down,
-        // i.e. DuckDB still has to re-evaluate them.
+        // or only in part. For telemetry: scan_filters is what the scan has
+        // to apply.
         std::vector<idx_t> residual_filter_indices;
         // Coarse, factual reason each residual filter was not pushed,
         // parallel to residual_filter_indices (same length, same order).

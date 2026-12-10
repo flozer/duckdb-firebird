@@ -450,6 +450,8 @@ jobs:
           ./build/release/test/unittest test/sql/firebird_execute_source_fb4.test
           ./build/release/test/unittest test/sql/firebird_insert.test
           ./build/release/test/unittest test/sql/firebird_insert_fb4.test
+          ./build/release/test/unittest test/sql/firebird_scan_filters.test
+          ./build/release/test/unittest test/sql/firebird_scan_filters_fb4.test
           ./build/release/test/unittest test/sql/firebird_execute_batch.test
           ./build/release/test/unittest test/sql/firebird_execute_create_db.test
 

@@ -1765,7 +1765,7 @@ Saida compartilhada com `firebird_query_log()`:
 - `table_name`: nome da tabela, nunca connection string.
 - `projected_columns`: colunas projetadas.
 - `pushed_filters`: filtros empurrados ao Firebird.
-- `residual_filters`: filtros mantidos para o DuckDB revalidar.
+- `residual_filters`: filtros que o scan ou o DuckDB aplica as linhas lidas.
 - `rows_read`: linhas lidas.
 - `bytes_read_estimate`: ESTIMATIVA de bytes de payload lidos do Firebird
   (G5) - veja a definicao exata logo abaixo.
@@ -1855,7 +1855,7 @@ estavel):
 | Motivo | Significado | Remedio |
 |---|---|---|
 | `NONE_CHARSET` | O filtro mira uma coluna de texto `CHARACTER SET NONE` e nao foi empurrado. Com `none_pushdown=true` isso significa que o literal nao tem byte no encoding alvo (ex. `'€'` em `iso8859_1`) ou a coluna e BLOB de texto NONE; sem a flag, todo filtro de texto em colunas NONE e barrado. | Use `none_encoding='strict'` para dados ja em UTF-8, ou ative `none_pushdown=true` (parametro do `firebird_scan` ou opcao do ATTACH) para empurrar `=` / `IN` sobre CHAR/VARCHAR NONE; ranges, `LIKE` e `NOT IN` permanecem sempre no cliente. Confirme com `firebird_explain_pushdown`. |
-| `UNSUPPORTED_OP` | O operador/forma/tipo de constante do filtro ainda nao tem traducao para SQL Firebird. | Simplifique o predicado ou aceite o filtro do lado DuckDB. |
+| `UNSUPPORTED_OP` | O operador/forma/tipo de constante do filtro ainda nao tem traducao para SQL Firebird, ou a constante nao cabe na coluna. | Simplifique o predicado ou aceite o filtro do lado DuckDB. |
 | `ROWID_OR_INVALID_COLUMN` | O filtro mira o rowid virtual ou coluna fora do schema resolvido. | Filtre por colunas reais em vez de `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | A coluna projetada do filtro nao pode ser mapeada de volta para uma coluna de origem. | Confira a lista de colunas / forma da projecao da query. |
 
@@ -2003,7 +2003,7 @@ Entrada rejeitada (levanta erro):
 | `remote_sql` | VARCHAR | SQL que seria enviado ao Firebird; valores de bind aparecem como `?` — sem literais, sem fragmentos de connection string |
 | `projected_columns` | VARCHAR[] | Colunas selecionadas do Firebird apos projection pruning |
 | `pushed_filters` | VARCHAR[] | Predicados que o scanner empurraria ao Firebird |
-| `residual_filters` | VARCHAR[] | Predicados que o DuckDB revalidaria acima do scan; sempre `len(residual_filters) == len(not_pushed_reasons)` |
+| `residual_filters` | VARCHAR[] | Predicados que o Firebird nao aplica (por completo): o scan ou o DuckDB os aplica as linhas lidas; sempre `len(residual_filters) == len(not_pushed_reasons)` |
 | `not_pushed_reasons` | VARCHAR[] | Uma razao coarse por entrada em `residual_filters`, mesma ordem; valores: `NONE_CHARSET`, `UNSUPPORTED_OP`, `ROWID_OR_INVALID_COLUMN`, `UNSUPPORTED_PROJECTION_MAPPING` |
 | `limit_pushed` | BIGINT | Valor do parametro nomeado `row_limit=` se seria empurrado para clausula `ROWS` do Firebird; `NULL` para `LIMIT` SQL (o DuckDB aplica `LIMIT` SQL acima do scan) |
 | `offset_pushed` | BIGINT | Valor do parametro nomeado `row_offset=` se empurrado; `NULL` caso contrario |
