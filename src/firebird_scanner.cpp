@@ -1578,7 +1578,7 @@ static void FirebirdScanFunction(ClientContext &ctx,
             std::string("Fetch: ") + e.what());
         throw;
     }
-    local.fetch_chunk.SetCardinality(row);
+    FirebirdSetRowCount(local.fetch_chunk, row);
 
     {
         // G5 — fold this Scan() call's drained payload-byte estimate into

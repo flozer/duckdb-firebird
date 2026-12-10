@@ -309,7 +309,7 @@ void FirebirdQueryFunction(ClientContext &context, TableFunctionInput &data, Dat
         obs->SetError(ErrorData(ex).RawMessage());
         throw;
     }
-    output.SetCardinality(row);
+    FirebirdSetRowCount(output, row);
     if (row > 0) {
         obs->AddRows(static_cast<int64_t>(row));
     }
