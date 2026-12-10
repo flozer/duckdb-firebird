@@ -241,6 +241,133 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K NOT IN ('joao           ', 'zed')
 ----
 3
 
+# IN, also written as `a OR b`. DuckDB pushes it as an optional filter and checks
+# it again itself, so the scan has to take it over.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'abcdefghijklmnop') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI = 'joao' OR CI = 'abcdefghijklmnop' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'zed', 'JOAO') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'maria') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI = 'joao' OR CI IN ('maria', 'zed') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'zed', NULL) ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI = 'joao' OR CI = NULL ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE P IN ('joao', 'zed') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE P = 'JOAO' OR P = 'abcdefghijklmnop' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE P IN ('joao', 'Ж') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K IN ('joao', 'zed') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K IN ('joao           ', 'zed') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K = 'joao' OR K = 'abcdefghijklmnop' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('abcdefghijklmnop', 'bcdefghijklmnopq');
+----
+0
+
+# Firebird 3 and 4 take 1500 values per IN.
+foreach count 1499 1500 1501 3000
+
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(${count}) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ',''joao'')') ORDER BY ID;
+----
+1
+2
+3
+
+endloop
+
+# Two lists that are too long together: the scan takes over only the first one.
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(9000) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM firebird_scan(''${FIREBIRD_RW_DB}'', ''SCAN_FILTERS_CI'') WHERE CI IN (''maria'',' || getvariable('long_list') || ') AND K IN (''maria'',' || getvariable('long_list') || ')');
+----
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (SELECT unnest(range(0, 10000, 2))) ORDER BY ID;
+----
+2
+4
+
+statement ok
+SET VARIABLE long_list = (SELECT string_agg(i::VARCHAR, ',') FROM range(2, 4000) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (' || getvariable('long_list') || ')') ORDER BY ID;
+----
+2
+3
+4
+
 # A NONE column counts bytes: 'ççç' is 3 characters, but 6 bytes.
 query I
 SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N <> 'ççç' ORDER BY ID;
@@ -279,6 +406,12 @@ query T
 SELECT not_pushed_reasons[1] FROM firebird_last_query();
 ----
 UNSUPPORTED_OP
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_V') WHERE CI IN ('joao', 'abcdefghijk') ORDER BY ID;
+----
+1
+2
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_V');

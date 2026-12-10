@@ -13,6 +13,9 @@ namespace duckdb {
 // fit, they are cut from `value`.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value);
 
+// Firebird 3 and 4 take at most this many values in one IN list.
+static constexpr idx_t FIREBIRD_VALUES_PER_IN = 1500;
+
 // Builds the SELECT statement that DuckDB will execute against Firebird,
 // translating projection pushdown (column_ids) and filter pushdown
 // (TableFilterSet) into native Firebird SQL.

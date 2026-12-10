@@ -2457,7 +2457,8 @@ static bool TryExtractEquality(Expression &expr, idx_t &out_col,
 // children[1..] are the constants. Only non-NULL VARCHAR constants
 // participate; anything else stays with DuckDB.
 static bool TryExtractInList(Expression &expr, idx_t &out_col,
-                             duckdb::vector<std::string> &out_values) {
+                             duckdb::vector<std::string> &out_values,
+                             bool skip_nulls = false) {
     if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR) {
         return false;
     }
@@ -2475,7 +2476,10 @@ static bool TryExtractInList(Expression &expr, idx_t &out_col,
             return false;
         }
         const auto &v = child.Cast<BoundConstantExpression>().GetValue();
-        if (v.IsNull()) return false;
+        if (v.IsNull()) {
+            if (!skip_nulls) return false;
+            continue;
+        }
         if (v.type().id() != LogicalTypeId::VARCHAR) return false;
         out_values.push_back(v.GetValue<std::string>());
     }
@@ -2493,7 +2497,10 @@ static bool TryExtractInList(Expression &expr, idx_t &out_col,
             return false;
         }
         const auto &v = child.Cast<BoundConstantExpression>().value;
-        if (v.IsNull()) return false;
+        if (v.IsNull()) {
+            if (!skip_nulls) return false;
+            continue;
+        }
         if (v.type().id() != LogicalTypeId::VARCHAR) return false;
         out_values.push_back(v.GetValue<std::string>());
     }
@@ -2501,6 +2508,73 @@ static bool TryExtractInList(Expression &expr, idx_t &out_col,
                   .binding.column_index;
 #endif
     return true;
+}
+
+// Detects `col IN ('a', 'b', ...)` and `col = 'a' OR col = 'b' ...`: the
+// planner hands a short IN list over in the second form. A NULL in the list is
+// skipped: in a WHERE, `col = NULL` never keeps a row.
+static bool TryExtractTextList(Expression &expr, idx_t &out_col,
+                               duckdb::vector<std::string> &out_values) {
+    if (TryExtractInList(expr, out_col, out_values, true)) return !out_values.empty();
+    if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
+        expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+        return false;
+    }
+#ifdef FIREBIRD_DUCKDB_V2
+    const auto &children = expr.Cast<BoundConjunctionExpression>().GetChildren();
+#else
+    const auto &children = expr.Cast<BoundConjunctionExpression>().children;
+#endif
+    out_values.clear();
+    for (auto &child : children) {
+        if (child->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+#ifdef FIREBIRD_DUCKDB_V2
+            const auto &v = child->Cast<BoundConstantExpression>().GetValue();
+#else
+            const auto &v = child->Cast<BoundConstantExpression>().value;
+#endif
+            if (!v.IsNull()) return false;
+            continue;
+        }
+        idx_t col = 0;
+        std::string value;
+        duckdb::vector<std::string> values;
+        if (TryExtractEquality(*child, col, value)) {
+            values.push_back(std::move(value));
+        } else if (!TryExtractTextList(*child, col, values)) {
+            return false;
+        }
+        if (!out_values.empty() && col != out_col) return false;
+        out_col = col;
+        for (auto &v : values) out_values.push_back(std::move(v));
+    }
+    return !out_values.empty();
+}
+
+// How a text column's charset takes a value.
+enum class CharsetFit {
+    TAKES,
+    LACKS_CHARACTER,  // no row holds it, and Firebird refuses it
+    UNKNOWN,          // we have no table for this charset
+};
+
+static CharsetFit FitCharset(int16_t charset_id, const std::string &value) {
+    std::string bytes;
+    switch (charset_id) {
+    case 0: case 1: case 2: case 3: case 4:  // NONE, OCTETS, ASCII, UNICODE_FSS, UTF8
+        return CharsetFit::TAKES;
+    case 21:
+        return TryEncodeNoneLiteral(value, NoneEncoding::ISO_8859_1, bytes) ? CharsetFit::TAKES
+                                                                            : CharsetFit::LACKS_CHARACTER;
+    case 53:
+        return TryEncodeNoneLiteral(value, NoneEncoding::WIN1252, bytes) ? CharsetFit::TAKES
+                                                                         : CharsetFit::LACKS_CHARACTER;
+    default:
+        for (const char c : value) {
+            if (static_cast<unsigned char>(c) >= 0x80) return CharsetFit::UNKNOWN;
+        }
+        return CharsetFit::TAKES;
+    }
 }
 
 static void FirebirdScanPushdownComplexFilter(
@@ -2586,6 +2660,70 @@ static void FirebirdScanPushdownComplexFilter(
                 bind.extra_predicates.push_back(std::move(ep));
                 it = filters.erase(it);
                 continue;
+            }
+        }
+
+        // --- text_col IN ('a', 'b', ...) -----------------------------------
+        // The planner would offer this list to the scan as an optional filter
+        // and check it again itself, byte by byte. That drops the rows only
+        // Firebird finds equal: a case-insensitive collation, trailing
+        // spaces. `=` and NOT IN follow the column's collation, so IN does
+        // too: Firebird alone decides.
+        {
+            idx_t projected_col = 0;
+            idx_t src = 0;
+            duckdb::vector<std::string> values;
+            if (TryExtractTextList(**it, projected_col, values) &&
+                resolve_src_col(projected_col, src) &&
+                src < bind.column_descs.size() && !is_none_text_gated(src)) {
+                const auto &desc = bind.column_descs[src];
+                // A statement takes 32767 parameters, and Firebird 3 failed with
+                // 12 MB of them. These limits are for all its lists together;
+                // what doesn't fit is left to DuckDB.
+                static constexpr size_t kMaxValues = 15000;
+                static constexpr size_t kMaxBytes = 4000000;
+                const size_t value_bytes = 4 * static_cast<size_t>(desc.char_length > 0 ? desc.char_length : desc.sqllen);
+                size_t total_values = values.size();
+                size_t total_bytes = values.size() * value_bytes;
+                for (const auto &other : bind.extra_predicates) {
+                    total_values += other.params.size();
+                    total_bytes += other.param_bytes;
+                }
+                if ((desc.sqltype == SQL_TEXT || desc.sqltype == SQL_VARYING) &&
+                    total_values <= kMaxValues && total_bytes <= kMaxBytes) {
+                    FirebirdBindData::ExtraPredicate ep;
+                    bool push = true;
+                    for (auto &value : values) {
+                        const auto fit = FitCharset(desc.character_set_id, value);
+                        if (fit == CharsetFit::UNKNOWN) {
+                            push = false;
+                            break;
+                        }
+                        // Values the column can't hold equal no row. (A
+                        // UNICODE_FSS column can hold more than its length.)
+                        Value param(value);
+                        if (fit == CharsetFit::LACKS_CHARACTER) continue;
+                        if (!FirebirdColumnTakes(&desc, param)) {
+                            if (desc.character_set_id != 3) continue;
+                            push = false;
+                            break;
+                        }
+                        if (ep.params.size() % FIREBIRD_VALUES_PER_IN == 0) {
+                            if (!ep.params.empty()) ep.sql += ") OR ";
+                            ep.sql += col_expr(src) + " IN (?";
+                        } else {
+                            ep.sql += ", ?";
+                        }
+                        ep.params.push_back(std::move(param));
+                    }
+                    if (push) {
+                        ep.sql += ep.params.empty() ? "1=0" : ")";
+                        ep.param_bytes = ep.params.size() * value_bytes;
+                        bind.extra_predicates.push_back(std::move(ep));
+                        it = filters.erase(it);
+                        continue;
+                    }
+                }
             }
         }
 

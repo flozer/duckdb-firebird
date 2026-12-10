@@ -182,9 +182,8 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
     return result;
 }
 
-// `column IN (values)`. A value Firebird can't take (text longer than the
-// column, an infinite date) can't be in the column either: the others are
-// pushed, and the scan checks the whole list.
+// `column IN (values)`. A value the column can't hold (longer text, an
+// infinite date) equals no row, so pushing the others is still exact.
 static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Value> &values,
                                     std::vector<Value> &params_out) {
     TranslatedFilter result;
@@ -196,8 +195,8 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
         return result;
     }
     const size_t saved = params_out.size();
-    std::string list;
-    bool exact = true;
+    std::string sql;
+    idx_t count = 0;
     for (Value v : values) {
         std::string item;
         if (IsBindableType(v.type())) {
@@ -208,7 +207,6 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
                     params_out.resize(saved);
                     return TranslatedFilter();
                 }
-                exact = false;
                 continue;
             }
             item = "?";
@@ -217,12 +215,14 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
             params_out.resize(saved);
             return TranslatedFilter();
         }
-        if (!list.empty()) list += ", ";
-        list += item;
+        if (count++ % FIREBIRD_VALUES_PER_IN == 0) {
+            sql += (sql.empty() ? "" : ") OR ") + column.sql + " IN (" + item;
+        } else {
+            sql += ", " + item;
+        }
     }
-    if (list.empty()) return result;
-    result.sql = column.sql + " IN (" + list + ")";
-    result.exact = exact;
+    result.sql = sql.empty() ? "(1=0)" : sql + ")";
+    result.exact = true;
     return result;
 }
 

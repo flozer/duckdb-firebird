@@ -20,6 +20,13 @@
 - On DuckDB 2.0.1, some filters that combine `OR`, `AND` and `NOT IN` stopped
   with `INTERNAL Error: Mismatch in input vector sizes`, after which the
   database had to be reopened.
+- **Missing rows**: `IN` on a text column, or `C = 'a' OR C = 'b'`, dropped the
+  rows that equal a value only for Firebird: by a collation that ignores case
+  or accents (`UNICODE_CI`, `WIN_PTBR`), or with trailing spaces. Firebird now
+  decides alone, as it already did for `=` and `NOT IN`. On DuckDB 2.x these
+  lists now reach Firebird instead of reading the whole table.
+- On Firebird 3 and 4, an `IN` list of more than 1500 values failed the scan
+  (on DuckDB 1.5).
 
 ## [v1.6.0] - 2026-12-07
 
