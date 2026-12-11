@@ -409,7 +409,7 @@ SELECT len(residual_filters) FROM firebird_last_query();
 ----
 0
 
-# No room for a space more than the column holds.
+# No room for a space more than the column holds. (Added for coverage.)
 query I
 SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N = 'abcde  ';
 ----
@@ -436,6 +436,22 @@ SET VARIABLE long_numbers = (SELECT string_agg(i::VARCHAR, ',') FROM range(10, 4
 query I
 SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K IN (''maria'',' || getvariable('long_list') || ') AND ID NOT IN (' || getvariable('long_numbers') || ')');
 ----
+3
+
+# The same, with the NOT IN inside a CTE.
+query I
+SELECT ID FROM query('WITH c AS MATERIALIZED (SELECT * FROM rw.main.SCAN_FILTERS_CI WHERE ID NOT IN (' || getvariable('long_numbers') || ')) SELECT ID FROM c WHERE K IN (''maria'',' || getvariable('long_list') || ')');
+----
+3
+
+# More numbers than a statement takes.
+statement ok
+SET VARIABLE long_numbers = (SELECT string_agg(i::VARCHAR, ',') FROM range(2, 80002, 2) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID NOT IN (' || getvariable('long_numbers') || ')') ORDER BY ID;
+----
+1
 3
 
 # The same limit through a view.
@@ -499,6 +515,17 @@ SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NP');
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_NOPAD');
+
+# A NONE connection: a parameter takes as many bytes as the column.
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS', charset='NONE') WHERE L = 'abcde  ';
+----
+2
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS', charset='NONE') WHERE CH = 'abcde  ';
+----
+2
 
 # --- Dates and times Firebird can't hold --------------------------------------
 

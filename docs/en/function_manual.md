@@ -268,12 +268,16 @@ An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
 rows that are equal only by the collation. `C IN ('a', 'b')` and
 `C = 'a' OR C = 'b'` are not affected, except for:
 
-- very long lists: more than 15000 values, fewer when the column is longer than
-  66 characters (3921 values for a `VARCHAR(255)`);
+- very long lists: more than 15000 values in all lists of the query, fewer when
+  the column is longer than 66 characters (3921 values for a `VARCHAR(255)`);
 - values with a non-ASCII character, on a charset other than UTF8, WIN1252 and
   ISO8859_1;
-- `CHARACTER SET NONE` columns, without `none_pushdown` or
+- `CHARACTER SET NONE` columns, without `none_pushdown` (for `IN` only) or
   `none_encoding='strict'`.
+
+DuckDB also answers a range whose ends are reversed in byte order, such as
+`C BETWEEN 'a' AND 'Z'`, with no rows, without asking Firebird. With a collation
+such as `UNICODE_CI` that range is not empty.
 
 #### View column type reconciliation
 

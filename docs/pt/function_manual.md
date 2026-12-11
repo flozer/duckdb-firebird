@@ -329,12 +329,17 @@ Um `OR` que mistura outras condicoes em uma coluna de texto
 byte a byte, e por isso pode perder linhas iguais apenas pela collation.
 `C IN ('a', 'b')` e `C = 'a' OR C = 'b'` nao sao afetados, exceto em:
 
-- listas muito longas: mais de 15000 valores, ou menos quando a coluna tem mais
-  de 66 caracteres (3921 valores para um `VARCHAR(255)`);
+- listas muito longas: mais de 15000 valores em todas as listas da consulta, ou
+  menos quando a coluna tem mais de 66 caracteres (3921 valores para um
+  `VARCHAR(255)`);
 - valores com caractere nao ASCII, em um charset diferente de UTF8, WIN1252 e
   ISO8859_1;
-- colunas `CHARACTER SET NONE`, sem `none_pushdown` ou
+- colunas `CHARACTER SET NONE`, sem `none_pushdown` (so para `IN`) ou
   `none_encoding='strict'`.
+
+O DuckDB tambem responde sem linhas, sem consultar o Firebird, a um intervalo
+com os extremos invertidos na ordem dos bytes, como `C BETWEEN 'a' AND 'Z'`. Com
+uma collation como `UNICODE_CI` esse intervalo nao e vazio.
 
 #### Reconciliacao de tipo de coluna em views
 

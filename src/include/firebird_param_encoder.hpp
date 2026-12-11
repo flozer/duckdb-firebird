@@ -61,6 +61,11 @@ public:
         return slots_.size();
     }
 
+    // For comparisons: cuts the spaces at the end of a text that don't fit in
+    // its parameter. (With a NO PAD collation they count, and the text then
+    // equals a row that fills the column. No parameter can say the difference.)
+    void CutSpaces(vector<Value> &values) const;
+
     // Encodes one row; values.size() must equal ParamCount().
     void Encode(const vector<Value> &values);
     // Encodes row `row` of `chunk` (column i -> parameter i).

@@ -2635,9 +2635,13 @@ static void FirebirdScanPushdownComplexFilter(
         return QuoteIdent(bind.column_names[src_col_idx]);
     };
 
-    // NOT IN lists always go to Firebird. An IN list is taken over only when
-    // the statement has room for both.
+    // An IN list is taken over only when the statement has room for it and the
+    // NOT IN lists. DuckDB can call this twice for one scan (the second time
+    // with the filters above a CTE), so some may be pushed already.
     size_t not_in_params = 0;
+    for (const auto &ep : bind.extra_predicates) {
+        if (ep.param_bytes == 0) not_in_params += ep.params.size();
+    }
     for (auto &filter : filters) {
         idx_t projected_col = 0;
         duckdb::vector<Value> values;
@@ -2851,6 +2855,17 @@ static void FirebirdScanPushdownComplexFilter(
                     bind.gated_complex_reasons.push_back("NONE_CHARSET");
                     ++it;
                     continue;
+                }
+                // A list that doesn't fit in the statement is left to DuckDB,
+                // except text: DuckDB ignores the collation, so failing is
+                // better than rows the list excludes.
+                if (values[0].type().id() != LogicalTypeId::VARCHAR) {
+                    size_t params = values.size();
+                    for (const auto &ep : bind.extra_predicates) params += ep.params.size();
+                    if (params > FIREBIRD_MAX_PARAMS) {
+                        ++it;
+                        continue;
+                    }
                 }
                 // Firebird gets the values the column can hold. If others
                 // are left out, DuckDB still checks the whole list.

@@ -10,14 +10,14 @@ namespace duckdb {
 // Whether Firebird takes `value` as the parameter of a comparison with the
 // column: false for a date Firebird can't hold and for text longer than the
 // column, which fail the whole statement. When only spaces at the end don't
-// fit, all of them, or all but one, are cut from `value`.
+// fit, all of them but one are cut from `value`.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value);
 
 // Firebird 3 and 4 take at most this many values in one IN list.
 static constexpr idx_t FIREBIRD_VALUES_PER_IN = 1500;
 
-// A statement takes 32767 parameters. Filters DuckDB checks again anyway stop
-// a little before that.
+// A statement takes 32767 parameters. Past this limit, a list is left to
+// DuckDB where that gives the same rows.
 static constexpr size_t FIREBIRD_MAX_PARAMS = 32000;
 
 // Builds the SELECT statement that DuckDB will execute against Firebird,

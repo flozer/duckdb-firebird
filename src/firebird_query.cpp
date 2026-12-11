@@ -142,11 +142,9 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
     }
     if (end == text.size()) return true;
     // Only spaces don't fit. The column's collation decides whether they count
-    // (NO PAD) or not, and one of them says the same as many. It is cut too
-    // where the parameter has no room for it.
+    // (NO PAD) or not, and one of them says the same as many.
     if (desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) return false;
-    const size_t room = in_bytes || IsDecfloatType(desc->sqltype) ? limit : 4 * limit;
-    value = Value(text.substr(0, end < room ? end + 1 : end));
+    value = Value(text.substr(0, end + 1));
     return true;
 }
 
