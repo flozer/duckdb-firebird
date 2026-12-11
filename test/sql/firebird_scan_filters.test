@@ -369,6 +369,7 @@ SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (' || g
 4
 
 # A NONE column counts bytes: 'ççç' is 3 characters, but 6 bytes.
+# (Coverage only: this is not a regression test.)
 query I
 SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N <> 'ççç' ORDER BY ID;
 ----
@@ -392,6 +393,7 @@ SELECT len(residual_filters) FROM firebird_last_query();
 0
 
 # The same limit through a view.
+# (Coverage only, except for the IN query.)
 statement ok
 SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_V AS SELECT ID, CI, K FROM SCAN_FILTERS_CI');
 
@@ -439,6 +441,7 @@ SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE TS > TIMESTAMP '10000-01-01 00:0
 ----
 0
 
+# The next two are coverage only, not regression tests.
 query I
 SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE D > DATE '10000-01-01';
 ----

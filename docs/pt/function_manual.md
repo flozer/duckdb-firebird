@@ -320,7 +320,9 @@ abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
 - **Texto e comparado byte a byte, sem a collation da coluna.** Isso importa
   para um texto maior que a coluna, quando a coluna tem uma collation como
   `UNICODE_CI`: `<`, `<=`, `>` e `>=` seguem a ordem dos bytes, e `'strasse'`
-  nao encontra `'straße'` em um `VARCHAR(6)`.
+  nao encontra `'straße'` em um `VARCHAR(6)`. Um texto longo demais apenas
+  por causa de espacos no final nao e afetado: ele e enviado ao Firebird sem
+  os espacos excedentes, que o Firebird ignora na comparacao.
 
 #### Reconciliacao de tipo de coluna em views
 

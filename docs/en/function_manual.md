@@ -259,7 +259,9 @@ by the scan to the rows it fetched. Two things to know:
 - **Text is compared byte by byte, not by the column's collation.** This
   matters for a text longer than the column, when the column has a collation
   such as `UNICODE_CI`: `<`, `<=`, `>` and `>=` follow the byte order, and
-  `'strasse'` does not find `'straße'` in a `VARCHAR(6)`.
+  `'strasse'` does not find `'straße'` in a `VARCHAR(6)`. A text that is too
+  long only because of spaces at its end is not affected: it is sent to
+  Firebird without the extra spaces, and Firebird ignores them when comparing.
 
 #### View column type reconciliation
 
