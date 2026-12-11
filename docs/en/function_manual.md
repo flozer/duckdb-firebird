@@ -260,8 +260,15 @@ by the scan to the rows it fetched. Two things to know:
   matters for a text longer than the column, when the column has a collation
   such as `UNICODE_CI`: `<`, `<=`, `>` and `>=` follow the byte order, and
   `'strasse'` does not find `'straße'` in a `VARCHAR(6)`. A text that is too
-  long only because of spaces at its end is not affected: it is sent to
-  Firebird without the extra spaces, and Firebird ignores them when comparing.
+  long only because of spaces at its end is sent to Firebird, which ignores
+  them unless the collation is `NO PAD`.
+
+An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
+`C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can miss
+rows that are equal only by the collation. `C IN ('a', 'b')` and
+`C = 'a' OR C = 'b'` are not affected, except for very long lists (more than
+15000 values), values with a non-ASCII character on a charset other than UTF8,
+WIN1252 and ISO8859_1, and `CHARACTER SET NONE` columns without `none_pushdown`.
 
 #### View column type reconciliation
 

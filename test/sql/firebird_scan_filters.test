@@ -329,7 +329,7 @@ SELECT count(*) FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('abcdefghijklmnop', 'b
 0
 
 # Firebird 3 and 4 take 1500 values per IN.
-foreach count 1499 1500 1501 3000
+foreach count 1498 1499 1500 2998
 
 statement ok
 SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(${count}) t(i));
@@ -339,6 +339,18 @@ SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARI
 ----
 1
 2
+3
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K NOT IN (''maria'',' || getvariable('long_list') || ',''zed'')') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM query('SELECT ID FROM firebird_scan(''${FIREBIRD_RW_DB}'', ''SCAN_FILTERS_CI'', none_pushdown=true) WHERE N IN (''abc'',' || getvariable('long_list') || ',''zz'')') ORDER BY ID;
+----
+1
 3
 
 endloop
@@ -358,18 +370,23 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (SELECT unnest(range(0, 10000
 2
 4
 
+# Numbers, with gaps: DuckDB turns a list without gaps into a range. 33000 of
+# them are more than a statement takes.
+foreach end 8000 66002
+
 statement ok
-SET VARIABLE long_list = (SELECT string_agg(i::VARCHAR, ',') FROM range(2, 4000) t(i));
+SET VARIABLE long_list = (SELECT string_agg(i::VARCHAR, ',') FROM range(2, ${end}, 2) t(i));
 
 query I
 SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (' || getvariable('long_list') || ')') ORDER BY ID;
 ----
 2
-3
 4
 
+endloop
+
 # A NONE column counts bytes: 'ççç' is 3 characters, but 6 bytes.
-# (Coverage only: this is not a regression test.)
+# (Added for coverage.)
 query I
 SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N <> 'ççç' ORDER BY ID;
 ----
@@ -393,7 +410,7 @@ SELECT len(residual_filters) FROM firebird_last_query();
 0
 
 # The same limit through a view.
-# (Coverage only, except for the IN query.)
+# (Added for coverage, except for the IN query.)
 statement ok
 SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_V AS SELECT ID, CI, K FROM SCAN_FILTERS_CI');
 
@@ -421,6 +438,39 @@ SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_V');
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_CI');
 
+# With a NO PAD collation, spaces at the end count.
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_NOPAD FOR UTF8 FROM UNICODE NO PAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NP (
+    ID INTEGER NOT NULL PRIMARY KEY, V VARCHAR(5) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NP VALUES (1, 'abcde'), (2, 'abc');
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_NP WHERE V = 'abcde  ';
+----
+0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NP WHERE V IN ('abcde  ', 'abc') ORDER BY ID;
+----
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NP WHERE V NOT IN ('abcde  ', 'zed') ORDER BY ID;
+----
+1
+2
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NP');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_NOPAD');
+
 # --- Dates and times Firebird can't hold --------------------------------------
 
 query I
@@ -441,7 +491,7 @@ SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE TS > TIMESTAMP '10000-01-01 00:0
 ----
 0
 
-# The next two are coverage only, not regression tests.
+# The next two were added for coverage.
 query I
 SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE D > DATE '10000-01-01';
 ----

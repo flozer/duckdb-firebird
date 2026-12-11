@@ -98,8 +98,12 @@ Some filters are still left to DuckDB, and can drop such rows:
 
 - lists of more than 15000 values, all lists of the query together (fewer when
   a column is longer than 66 characters);
-- a list with a non-ASCII value, on a single-byte charset other than WIN1252 and
+- a list with a non-ASCII value, on a charset other than UTF8, WIN1252 and
   ISO8859_1;
+- a list on a `CHARACTER SET NONE` column, without `none_pushdown` or
+  `none_encoding='strict'`;
+- a list on a text `BLOB` column, or with a value longer than a `UNICODE_FSS`
+  column;
 - an `OR` that mixes other conditions, such as `col = 'a' OR col > 'b'`.
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,

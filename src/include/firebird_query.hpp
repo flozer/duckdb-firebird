@@ -10,11 +10,15 @@ namespace duckdb {
 // Whether Firebird takes `value` as the parameter of a comparison with the
 // column: false for a date Firebird can't hold and for text longer than the
 // column, which fail the whole statement. When only spaces at the end don't
-// fit, they are cut from `value`.
+// fit, all of them but one are cut from `value`.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value);
 
 // Firebird 3 and 4 take at most this many values in one IN list.
 static constexpr idx_t FIREBIRD_VALUES_PER_IN = 1500;
+
+// A statement takes 32767 parameters. Filters DuckDB checks again anyway stop
+// a little before that.
+static constexpr size_t FIREBIRD_MAX_PARAMS = 32000;
 
 // Builds the SELECT statement that DuckDB will execute against Firebird,
 // translating projection pushdown (column_ids) and filter pushdown
@@ -82,7 +86,9 @@ public:
                         // order exists must pass an invalid `limit` instead
                         // of an empty string here (see firebird_scanner.cpp's
                         // pagination decision order).
-                        const std::string               &pagination_order_by = {});
+                        const std::string               &pagination_order_by = {},
+                        // Parameters of `extra_predicate`.
+                        size_t                           extra_params = 0);
 };
 
 } // namespace duckdb

@@ -104,6 +104,7 @@ static bool SafeLiteralInline(const Value &v, std::string &out) {
 struct FilterColumn {
     std::string sql;
     const FirebirdColumnDesc *desc = nullptr;  // null when unknown
+    size_t max_params = FIREBIRD_MAX_PARAMS;    // of the whole statement, for optional filters
 };
 
 // What a filter became in Firebird SQL.
@@ -140,9 +141,10 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
         }
     }
     if (end == text.size()) return true;
-    // Spaces at the end don't count in a comparison, so Firebird cuts them.
+    // Only spaces don't fit. The column's collation decides whether they count
+    // (NO PAD) or not. One of them says the same as many.
     if (desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) return false;
-    value = Value(text.substr(0, end));
+    value = Value(text.substr(0, end + 1));
     return true;
 }
 
@@ -471,9 +473,15 @@ static TranslatedFilter TranslateFilter(const FilterColumn &column, const TableF
     case FB_TFT(OPTIONAL_FILTER): {
         // "Optional" means DuckDB will still re-check this filter, so
         // pushing it down is a pure win when we *can*, and there is nothing
-        // left to check when we can't.
+        // left to check when we can't, or when the statement would get too
+        // many parameters.
         auto &c = filter.Cast<LegacyOptionalFilter>();
+        const size_t saved = params_out.size();
         if (c.child_filter) result.sql = TranslateFilter(column, *c.child_filter, params_out).sql;
+        if (params_out.size() > saved && params_out.size() > column.max_params) {
+            params_out.resize(saved);
+            result.sql.clear();
+        }
         result.exact = true;
         return result;
     }
@@ -565,7 +573,8 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
     const std::vector<FirebirdColumnDesc> *column_descs,
     NoneEncoding                     none_encoding,
     optional_idx                     offset,
-    const std::string               &pagination_order_by) {
+    const std::string               &pagination_order_by,
+    size_t                           extra_params) {
 
     Result r;
     std::ostringstream sql;
@@ -666,6 +675,7 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
             // expression must mirror the projection.
             FilterColumn column;
             column.sql = QuoteIdent(all_column_names[source_col]);
+            column.max_params = FIREBIRD_MAX_PARAMS - MinValue(extra_params, FIREBIRD_MAX_PARAMS);
             if (column_descs && source_col < column_descs->size()) {
                 column.desc = &(*column_descs)[source_col];
                 if (IsDecfloatType(column.desc->sqltype)) {

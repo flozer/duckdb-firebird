@@ -1286,7 +1286,8 @@ static bool OpenNextPartitionCursor(ClientContext &ctx,
         &bind.column_descs,
         bind.none_encoding,
         offset_to_push,
-        pagination_order_by);
+        pagination_order_by,
+        extra_params.size());
 
     // Every partition gets the same filters, so one executor per worker.
     if (!local.scan_filter_executor) {
@@ -2510,9 +2511,9 @@ static bool TryExtractInList(Expression &expr, idx_t &out_col,
     return true;
 }
 
-// Detects `col IN ('a', 'b', ...)` and `col = 'a' OR col = 'b' ...`: the
-// planner hands a short IN list over in the second form. A NULL in the list is
-// skipped: in a WHERE, `col = NULL` never keeps a row.
+// Detects `col IN ('a', 'b', ...)` and the same condition written as
+// `col = 'a' OR col = 'b' ...`. A NULL in the list is skipped: in a WHERE,
+// `col = NULL` never keeps a row.
 static bool TryExtractTextList(Expression &expr, idx_t &out_col,
                                duckdb::vector<std::string> &out_values) {
     if (TryExtractInList(expr, out_col, out_values, true)) return !out_values.empty();
@@ -2678,8 +2679,8 @@ static void FirebirdScanPushdownComplexFilter(
                 src < bind.column_descs.size() && !is_none_text_gated(src)) {
                 const auto &desc = bind.column_descs[src];
                 // A statement takes 32767 parameters, and Firebird 3 failed with
-                // 12 MB of them. These limits are for all its lists together;
-                // what doesn't fit is left to DuckDB.
+                // 12 MB of them. These limits stay well below that. They are for
+                // all lists the scan takes over; the others are left to DuckDB.
                 static constexpr size_t kMaxValues = 15000;
                 static constexpr size_t kMaxBytes = 4000000;
                 const size_t value_bytes = 4 * static_cast<size_t>(desc.char_length > 0 ? desc.char_length : desc.sqllen);
@@ -2808,7 +2809,7 @@ static void FirebirdScanPushdownComplexFilter(
                 if (is_in) {
                     std::string sql = col_expr(src) + " IN (";
                     for (size_t i = 0; i < encoded.size(); ++i) {
-                        if (i) sql += ", ";
+                        if (i) sql += i % FIREBIRD_VALUES_PER_IN ? std::string(", ") : ") OR " + col_expr(src) + " IN (";
                         // Doubles embedded single quotes; the payload is
                         // the re-encoded raw byte string, NOT UTF-8. The
                         // charset introducer keeps the server from
@@ -2847,8 +2848,11 @@ static void FirebirdScanPushdownComplexFilter(
                 FirebirdBindData::ExtraPredicate ep;
                 std::string sql = col_expr(src) + " NOT IN (";
                 for (auto &value : values) {
-                    if (!FirebirdColumnTakes(desc, value)) continue;  // may cut spaces at the end
-                    sql += ep.params.empty() ? "?" : ", ?";
+                    if (!FirebirdColumnTakes(desc, value)) continue;
+                    if (!ep.params.empty()) {
+                        sql += ep.params.size() % FIREBIRD_VALUES_PER_IN ? std::string(", ") : ") AND " + col_expr(src) + " NOT IN (";
+                    }
+                    sql += "?";
                     ep.params.push_back(value);
                 }
                 sql += ")";

@@ -321,8 +321,16 @@ abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
   para um texto maior que a coluna, quando a coluna tem uma collation como
   `UNICODE_CI`: `<`, `<=`, `>` e `>=` seguem a ordem dos bytes, e `'strasse'`
   nao encontra `'straße'` em um `VARCHAR(6)`. Um texto longo demais apenas
-  por causa de espacos no final nao e afetado: ele e enviado ao Firebird sem
-  os espacos excedentes, que o Firebird ignora na comparacao.
+  por causa de espacos no final e enviado ao Firebird, que os ignora, a menos
+  que a collation seja `NO PAD`.
+
+Um `OR` que mistura outras condicoes em uma coluna de texto
+(`C = 'a' OR C > 'x'`, `C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem
+byte a byte, e por isso pode perder linhas iguais apenas pela collation.
+`C IN ('a', 'b')` e `C = 'a' OR C = 'b'` nao sao afetados, exceto em listas
+muito longas (mais de 15000 valores), valores com caractere nao ASCII em um
+charset diferente de UTF8, WIN1252 e ISO8859_1, e colunas `CHARACTER SET NONE`
+sem `none_pushdown`.
 
 #### Reconciliacao de tipo de coluna em views
 

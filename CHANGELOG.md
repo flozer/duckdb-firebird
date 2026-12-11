@@ -24,9 +24,13 @@
   rows that equal a value only for Firebird: by a collation that ignores case
   or accents (`UNICODE_CI`, `WIN_PTBR`), or with trailing spaces. Firebird now
   decides alone, as it already did for `=` and `NOT IN`. On DuckDB 2.x these
-  lists now reach Firebird instead of reading the whole table.
-- On Firebird 3 and 4, an `IN` list of more than 1500 values failed the scan
-  (on DuckDB 1.5).
+  lists now reach Firebird instead of reading the whole table. An `OR` that
+  mixes other conditions is not covered: see "Filters the scan applies itself"
+  in the function manual.
+- On Firebird 3 and 4, an `IN` or `NOT IN` list of more than 1500 values failed
+  the scan.
+- On DuckDB 1.5, `IN` lists with more values than a Firebird statement takes
+  (32767) failed the scan.
 
 ## [v1.6.0] - 2026-12-07
 
