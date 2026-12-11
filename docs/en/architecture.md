@@ -100,7 +100,7 @@ Some filters are still left to DuckDB, and can drop such rows:
   a column is longer than 66 characters);
 - a list with a non-ASCII value, on a charset other than UTF8, WIN1252 and
   ISO8859_1;
-- a list on a `CHARACTER SET NONE` column, without `none_pushdown` or
+- a list on a `CHARACTER SET NONE` column, without `none_pushdown` (`IN` only) or
   `none_encoding='strict'`;
 - a list on a text `BLOB` column, or with a value longer than a `UNICODE_FSS`
   column;

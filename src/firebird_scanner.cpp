@@ -2645,7 +2645,15 @@ static void FirebirdScanPushdownComplexFilter(
     for (auto &filter : filters) {
         idx_t projected_col = 0;
         duckdb::vector<Value> values;
-        if (TryExtractNotIn(*filter, projected_col, values)) not_in_params += values.size();
+        idx_t src = 0;
+        if (!TryExtractNotIn(*filter, projected_col, values) || !resolve_src_col(projected_col, src) ||
+            is_none_text_gated(src)) {
+            continue;
+        }
+        // See below: a long list of numbers is left to DuckDB.
+        if (values[0].type().id() == LogicalTypeId::VARCHAR || not_in_params + values.size() <= FIREBIRD_MAX_PARAMS) {
+            not_in_params += values.size();
+        }
     }
 
     auto it = filters.begin();
