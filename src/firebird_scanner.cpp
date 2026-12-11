@@ -2635,6 +2635,15 @@ static void FirebirdScanPushdownComplexFilter(
         return QuoteIdent(bind.column_names[src_col_idx]);
     };
 
+    // NOT IN lists always go to Firebird. An IN list is taken over only when
+    // the statement has room for both.
+    size_t not_in_params = 0;
+    for (auto &filter : filters) {
+        idx_t projected_col = 0;
+        duckdb::vector<Value> values;
+        if (TryExtractNotIn(*filter, projected_col, values)) not_in_params += values.size();
+    }
+
     auto it = filters.begin();
     while (it != filters.end()) {
         // --- LIKE 'prefix%' ----------------------------------------------
@@ -2687,11 +2696,13 @@ static void FirebirdScanPushdownComplexFilter(
                 size_t total_values = values.size();
                 size_t total_bytes = values.size() * value_bytes;
                 for (const auto &other : bind.extra_predicates) {
+                    if (other.param_bytes == 0) continue;  // not an IN list
                     total_values += other.params.size();
                     total_bytes += other.param_bytes;
                 }
                 if ((desc.sqltype == SQL_TEXT || desc.sqltype == SQL_VARYING) &&
-                    total_values <= kMaxValues && total_bytes <= kMaxBytes) {
+                    total_values <= kMaxValues && total_bytes <= kMaxBytes &&
+                    total_values + not_in_params <= FIREBIRD_MAX_PARAMS) {
                     FirebirdBindData::ExtraPredicate ep;
                     bool push = true;
                     for (auto &value : values) {

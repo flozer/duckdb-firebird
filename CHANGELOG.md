@@ -30,7 +30,7 @@
 - On Firebird 3 and 4, an `IN` or `NOT IN` list of more than 1500 values failed
   the scan.
 - On DuckDB 1.5, `IN` lists with more values than a Firebird statement takes
-  (32767) failed the scan.
+  (32767) failed the scan. A `NOT IN` list that long still does.
 
 ## [v1.6.0] - 2026-12-07
 

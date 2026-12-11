@@ -327,10 +327,14 @@ abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
 Um `OR` que mistura outras condicoes em uma coluna de texto
 (`C = 'a' OR C > 'x'`, `C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem
 byte a byte, e por isso pode perder linhas iguais apenas pela collation.
-`C IN ('a', 'b')` e `C = 'a' OR C = 'b'` nao sao afetados, exceto em listas
-muito longas (mais de 15000 valores), valores com caractere nao ASCII em um
-charset diferente de UTF8, WIN1252 e ISO8859_1, e colunas `CHARACTER SET NONE`
-sem `none_pushdown`.
+`C IN ('a', 'b')` e `C = 'a' OR C = 'b'` nao sao afetados, exceto em:
+
+- listas muito longas: mais de 15000 valores, ou menos quando a coluna tem mais
+  de 66 caracteres (3921 valores para um `VARCHAR(255)`);
+- valores com caractere nao ASCII, em um charset diferente de UTF8, WIN1252 e
+  ISO8859_1;
+- colunas `CHARACTER SET NONE`, sem `none_pushdown` ou
+  `none_encoding='strict'`.
 
 #### Reconciliacao de tipo de coluna em views
 

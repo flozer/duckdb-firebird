@@ -409,6 +409,35 @@ SELECT len(residual_filters) FROM firebird_last_query();
 ----
 0
 
+# No room for a space more than the column holds.
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N = 'abcde  ';
+----
+2
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N IN ('abcde  ', 'zz   ') ORDER BY ID;
+----
+2
+3
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_CI WHERE K = '😀😀😀😀😀😀😀😀😀😀  ';
+----
+0
+
+# An IN list is not taken over when the statement has no room for it and NOT IN.
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(14000) t(i));
+
+statement ok
+SET VARIABLE long_numbers = (SELECT string_agg(i::VARCHAR, ',') FROM range(10, 40010, 2) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K IN (''maria'',' || getvariable('long_list') || ') AND ID NOT IN (' || getvariable('long_numbers') || ')');
+----
+3
+
 # The same limit through a view.
 # (Added for coverage, except for the IN query.)
 statement ok

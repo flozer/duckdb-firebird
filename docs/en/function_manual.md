@@ -266,9 +266,14 @@ by the scan to the rows it fetched. Two things to know:
 An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
 `C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can miss
 rows that are equal only by the collation. `C IN ('a', 'b')` and
-`C = 'a' OR C = 'b'` are not affected, except for very long lists (more than
-15000 values), values with a non-ASCII character on a charset other than UTF8,
-WIN1252 and ISO8859_1, and `CHARACTER SET NONE` columns without `none_pushdown`.
+`C = 'a' OR C = 'b'` are not affected, except for:
+
+- very long lists: more than 15000 values, fewer when the column is longer than
+  66 characters (3921 values for a `VARCHAR(255)`);
+- values with a non-ASCII character, on a charset other than UTF8, WIN1252 and
+  ISO8859_1;
+- `CHARACTER SET NONE` columns, without `none_pushdown` or
+  `none_encoding='strict'`.
 
 #### View column type reconciliation
 
