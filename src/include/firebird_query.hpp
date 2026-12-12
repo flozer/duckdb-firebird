@@ -14,7 +14,9 @@ namespace duckdb {
 // the text equals no row, and the answer is false. For `<`, `<=`, `>` and
 // `>=`, pass `cast_length`: on a NO PAD CHAR / VARCHAR it gets the length of
 // the VARCHAR, in the column's charset and collation, that the whole text
-// must be cast to (0 when no cast is needed).
+// must be cast to (0 when no cast is needed). The answer stays false on
+// CHARACTER SET NONE, past 5000 characters, and when the names of the
+// column's charset and collation are not known.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length = nullptr);
 
 // Firebird 3 and 4 take at most this many values in one IN list.

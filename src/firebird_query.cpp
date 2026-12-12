@@ -131,7 +131,7 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
     const bool is_text = desc->sqltype == SQL_TEXT || desc->sqltype == SQL_VARYING;
     if (IsDecfloatType(desc->sqltype)) {
         limit = 64;  // compared as CAST(... AS VARCHAR(64))
-    } else if ((desc->sqltype == SQL_TEXT || desc->sqltype == SQL_VARYING) && desc->char_length > 0) {
+    } else if (is_text && desc->char_length > 0) {
         limit = static_cast<idx_t>(desc->char_length);
         in_bytes = desc->character_set_id == 0 || desc->character_set_id == 1;  // NONE, OCTETS
     } else {
@@ -155,13 +155,16 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
     // NO PAD (or a collation we don't know): the text equals no row. To sort
     // it, Firebird needs all of it, which the parameter has no room for: it
     // goes in a cast to the column's charset and collation, as long as the
-    // text (a VARCHAR of UTF8 holds 8191 characters).
-    if (!cast_length || !is_text || desc->charset_name.empty() || desc->collation_name.empty()) return false;
+    // text. Not on NONE, which counts bytes, and not past 5000 characters,
+    // where Firebird's index keys for ICU collations can overflow.
+    if (!cast_length || !is_text || in_bytes || desc->charset_name.empty() || desc->collation_name.empty()) {
+        return false;
+    }
     idx_t chars = 0;
     for (const char c : text) {
         if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++chars;
     }
-    if (chars > 8191) return false;
+    if (chars > 5000) return false;
     *cast_length = chars;
     return true;
 }
@@ -189,15 +192,15 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
         const bool ordering = type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL;
         idx_t cast_length = 0;
         if (!FirebirdColumnTakes(column.desc, constant, ordering ? &cast_length : nullptr)) return result;
-        result.sql = column.sql + " " + op + " ?";
+        std::string operand = "?";
         if (cast_length) {
             // The parameter arrives as UTF-8, also on a charset='NONE'
             // connection; Firebird converts it to the column's charset.
             const std::string len = std::to_string(cast_length);
-            result.sql = column.sql + " " + op + " CAST(CAST(? AS VARCHAR(" + len + ") CHARACTER SET UTF8) AS VARCHAR(" +
-                         len + ") CHARACTER SET " + QuoteIdent(column.desc->charset_name) + ") COLLATE " +
-                         QuoteIdent(column.desc->collation_name);
+            operand = "CAST(CAST(? AS VARCHAR(" + len + ") CHARACTER SET UTF8) AS VARCHAR(" + len + ") CHARACTER SET " +
+                      QuoteIdent(column.desc->charset_name) + ") COLLATE " + QuoteIdent(column.desc->collation_name);
         }
+        result.sql = column.sql + " " + op + " " + operand;
         result.exact = true;
         params_out.push_back(constant);
         return result;

@@ -325,7 +325,9 @@ abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
   collation e `PAD SPACE`, como todas as collations internas. Com uma collation
   `NO PAD` ele nao e igual a nenhuma linha; para `<`, `<=`, `>` e `>=` ele vai
   inteiro ao Firebird, convertido para um `VARCHAR` do seu tamanho no charset e
-  na collation da coluna.
+  na collation da coluna (exceto em `CHARACTER SET NONE` e acima de 5000
+  caracteres, quando o scan o compara). Um caractere que o charset da coluna
+  nao tem faz a consulta falhar, como num texto que cabe.
 
 Um `OR` que mistura outras condicoes em uma coluna de texto
 (`C = 'a' OR C > 'x'`, `C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem

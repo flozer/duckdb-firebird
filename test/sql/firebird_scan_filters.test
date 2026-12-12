@@ -754,11 +754,37 @@ SELECT count(*) FROM rw.main.SCAN_FILTERS_NPR WHERE Q > 'abc      ';
 3
 
 query II
-SELECT pushed_filters[1] LIKE '%"Q" > CAST(CAST(? AS VARCHAR(9) CHARACTER SET UTF8) AS VARCHAR(9) CHARACTER SET "WIN1252") COLLATE "SCAN_FILTERS_PXW_NOPAD"%',
+SELECT contains(pushed_filters[1], '"Q" > CAST(CAST(? AS VARCHAR(9) CHARACTER SET UTF8) AS VARCHAR(9) CHARACTER SET "WIN1252") COLLATE "SCAN_FILTERS_PXW_NOPAD"'),
        len(residual_filters)
 FROM firebird_last_query();
 ----
 true	0
+
+# The same through a view, and BETWEEN (two casts).
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_NPR_V AS SELECT ID, Q FROM SCAN_FILTERS_NPR');
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_NPR_V WHERE Q > 'abc      ';
+----
+3
+
+query I
+SELECT contains(pushed_filters[1], 'COLLATE "SCAN_FILTERS_PXW_NOPAD"') FROM firebird_last_query();
+----
+true
+
+foreach source rw.main.SCAN_FILTERS_NPR rw.main.SCAN_FILTERS_NPR_V
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE Q BETWEEN 'abc      ' AND 'x    ';
+----
+1,2,6
+
+endloop
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_NPR_V');
 
 # A character that sorts as two ('ä' as 'ae', 'ß' as 'ss'): a row of 3
 # characters can sort past a text of 4.
