@@ -37,7 +37,8 @@
 - On Firebird 3 and 4, an `IN` or `NOT IN` list of more than 1500 values failed
   the scan.
 - On a `UNICODE_FSS` column, which counts a 4-byte character (an emoji) as two,
-  an `IN` value with such characters that doesn't fit failed the scan.
+  an `IN` value with such characters that doesn't fit could fail the scan
+  (seen on Firebird 5).
 - A `NOT IN` list with a value the column can't hold reached Firebird twice.
 - `IN` lists (on DuckDB 1.5) and `NOT IN` lists with more values than a Firebird
   statement takes (32767) failed the scan. Text `NOT IN` lists that long still

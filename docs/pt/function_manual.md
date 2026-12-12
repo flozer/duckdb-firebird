@@ -342,7 +342,8 @@ byte a byte, e por isso pode perder linhas iguais apenas pela collation.
   32767 parametros de um comando;
 - valores com caractere nao ASCII, em um charset diferente de UTF8, WIN1252 e
   ISO8859_1;
-- um valor maior que uma coluna `UNICODE_FSS`;
+- um valor maior que uma coluna `UNICODE_FSS`, que conta um emoji como dois
+  caracteres;
 - colunas `CHARACTER SET NONE`, sem `none_pushdown` (so para `IN`) ou
   `none_encoding='strict'`.
 

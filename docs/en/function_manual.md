@@ -281,7 +281,8 @@ rows that are equal only by the collation. `C IN ('a', 'b')` and
   statement;
 - values with a non-ASCII character, on a charset other than UTF8, WIN1252 and
   ISO8859_1;
-- a value longer than a `UNICODE_FSS` column;
+- a value longer than a `UNICODE_FSS` column, which counts an emoji as two
+  characters;
 - `CHARACTER SET NONE` columns, without `none_pushdown` (for `IN` only) or
   `none_encoding='strict'`.
 

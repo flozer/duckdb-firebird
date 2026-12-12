@@ -173,6 +173,24 @@ SELECT ID FROM rw.main.SCAN_FILTERS WHERE C >= 'abcdef' ORDER BY ID;
 3
 4
 
+# A CHAR column is cast as a CHAR, with its padding.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE CH < 'abcdef' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT contains(array_to_string(pushed_filters, ' '), 'CAST("CH" AS CHAR(5) CHARACTER SET ') FROM firebird_last_query();
+----
+true
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS WHERE CH >= 'abcdef' ORDER BY ID;
+----
+3
+4
+
 # The limit counts characters, not bytes: 5 characters, 10 bytes in UTF-8.
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS WHERE C = 'ççççç';
@@ -211,6 +229,12 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI BETWEEN 'joao' AND 'joaozzzzzzzz
 ----
 1
 2
+
+# The bound that fits compares the column itself, which can use an index.
+query I
+SELECT contains(array_to_string(pushed_filters, ' '), '"CI" >= ?') FROM firebird_last_query();
+----
+true
 
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI NOT IN ('MARIA', 'abcdefghijklmnop') ORDER BY ID;
@@ -260,9 +284,10 @@ FROM firebird_last_query();
 ----
 true	0
 
-# Looked up in the index, a text this long fails: its key is too long.
+# Looked up in the index, a text this long fails: its key is longer than a
+# quarter of a page (about 9000 bytes here).
 query I
-SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI > repeat('a', 3000) ORDER BY ID;
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI < repeat('中', 3000) ORDER BY ID;
 ----
 1
 2
@@ -487,7 +512,7 @@ FROM firebird_last_query();
 ----
 1	1
 
-# Two such lists, twice. (Added for coverage.)
+# Two such lists, twice.
 query I
 SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ') AND K IN (''maria'',' || getvariable('long_list') || ')');
 ----
