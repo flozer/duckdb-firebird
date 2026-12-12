@@ -121,7 +121,8 @@ struct TranslatedFilter {
     bool exact = false;
 };
 
-bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
+bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length) {
+    if (cast_length) *cast_length = 0;
     if (!FirebirdCanBindValue(value)) return false;
     if (!desc || value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) return true;
 
@@ -144,12 +145,20 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
         }
     }
     if (end == text.size()) return true;
-    // Only spaces don't fit. With a PAD SPACE collation they don't count. With
-    // NO PAD (or a collation we don't know) the text equals no row.
-    if (!desc->pad_space || desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) {
-        return false;
+    // Only spaces don't fit. With a PAD SPACE collation they don't count.
+    if (desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) return false;
+    if (desc->pad_space) {
+        value = Value(text.substr(0, end));
+        return true;
     }
-    value = Value(text.substr(0, end));
+    // NO PAD (or a collation we don't know): the text equals no row. A row
+    // holds at most `limit` characters, so it sorts the same against the text
+    // with one space more as with all of them. The parameter has no room for
+    // that space; a cast gives it, and Firebird still compares by the
+    // column's collation.
+    if (!cast_length) return false;
+    value = Value(text.substr(0, end + 1));
+    *cast_length = limit + 1;
     return true;
 }
 
@@ -173,8 +182,11 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
     const char *op = ComparisonToSql(type);
     if (!op) return result;
     if (IsBindableType(constant.type())) {
-        if (!FirebirdColumnTakes(column.desc, constant)) return result;
-        result.sql = column.sql + " " + op + " ?";
+        const bool ordering = type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL;
+        idx_t cast_length = 0;
+        if (!FirebirdColumnTakes(column.desc, constant, ordering ? &cast_length : nullptr)) return result;
+        result.sql = column.sql + " " + op +
+                     (cast_length ? " CAST(? AS VARCHAR(" + std::to_string(cast_length) + "))" : std::string(" ?"));
         result.exact = true;
         params_out.push_back(constant);
         return result;

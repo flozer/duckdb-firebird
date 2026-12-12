@@ -115,7 +115,10 @@ can't hold), in lists of 1500 values;
 past 32767 values the statement fails. A value with only spaces past the
 column's length is sent without them when the collation is `PAD SPACE`
 (`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions), and equals no
-row otherwise.
+row otherwise. A range keeps one of those spaces, in
+`CAST(? AS VARCHAR(n + 1))` (the parameter itself has no room for it): a row
+sorts the same against that text as against the whole one, and Firebird
+compares it by the column's collation.
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,

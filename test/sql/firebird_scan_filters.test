@@ -680,6 +680,73 @@ SELECT * FROM firebird_execute('rw', 'DROP DOMAIN SCAN_FILTERS_D_PAD');
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_W_NOPAD');
 
+# `<`, `<=`, `>` and `>=` still compare such a text by the collation, also
+# where the parameter has no room for a space more (WIN1252).
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_NOPAD_CI FOR UTF8 FROM UNICODE NO PAD CASE INSENSITIVE');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_PXW_NOPAD FOR WIN1252 FROM PXW_INTL NO PAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_PXW_NOPAD_CI FOR WIN1252 FROM PXW_INTL NO PAD CASE INSENSITIVE');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NPR (ID INTEGER NOT NULL PRIMARY KEY,
+    NP VARCHAR(5) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD, NC VARCHAR(5) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD_CI,
+    Q VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_PXW_NOPAD, R VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_PXW_NOPAD_CI)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NPR VALUES (1, 'abcde', 'abcde', 'abcde', 'abcde'), (2, 'ABCDE', 'ABCDE', 'ABCDE', 'ABCDE'),
+    (3, 'abc', 'abc', 'abc', 'abc'), (4, 'abc ', 'abc ', 'abc ', 'abc '), (5, 'abc  ', 'abc  ', 'abc  ', 'abc  '),
+    (6, 'x', 'x', 'x', 'x'), (7, '', '', '', '');
+
+statement ok
+CREATE TEMP VIEW scan_filters_npr_none AS SELECT * FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NPR', charset='NONE');
+
+foreach source rw.main.SCAN_FILTERS_NPR scan_filters_npr_none
+
+foreach col NP NC Q R
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} < 'abc      ';
+----
+3,4,5,7
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} <= 'ABCDE    ';
+----
+1,2,3,4,5,7
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} > 'abc      ';
+----
+1,2,6
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} >= 'ABCDE    ';
+----
+6
+
+endloop
+
+endloop
+
+statement ok
+DROP VIEW scan_filters_npr_none;
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NPR');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_NOPAD_CI');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_PXW_NOPAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_PXW_NOPAD_CI');
+
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NP');
 
