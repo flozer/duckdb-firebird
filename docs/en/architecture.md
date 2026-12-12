@@ -110,19 +110,22 @@ Some filters are still left to DuckDB, and can drop such rows:
 A list that is too long, has such a non-ASCII value or such a `UNICODE_FSS`
 value gives no error by itself: it adds `TEXT_IN_BYTEWISE` to
 `not_pushed_reasons`, which `firebird_unpushed_mode = 'error'` turns into one.
-A text `NOT IN` list always goes to Firebird (without the values the column
-can't hold), in lists of 1500 values;
-past 32767 values the statement fails. A value with only spaces past the
-column's length is sent without them when the collation is `PAD SPACE`
-(`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions), and equals no
-row otherwise. A range sends the whole text, which the parameter has no room
-for, as `CAST(CAST(? AS VARCHAR(m) CHARACTER SET UTF8) AS VARCHAR(m) CHARACTER
-SET <column's>) COLLATE <column's>`: the inner cast takes the UTF-8 the scan
-sends, also on a `charset='NONE'` connection, and the outer one makes Firebird
-compare by the column's collation. (Cutting the text would not do: with
-characters that sort as two, such as `ä` as `ae`, a row can sort past a
-longer text.) The names come from the catalog with the column descriptions.
-Without them, and past 5000 characters, the scan compares the text instead.
+A text `NOT IN` list goes to Firebird (without the values the column can't
+hold), in lists of 1500 values, except on a `CHARACTER SET NONE` column without
+`none_encoding='strict'`; past 32767 values the statement fails. A value with
+only spaces past the column's length is sent without them when the collation is
+`PAD SPACE` (`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions),
+and equals no row otherwise. A range with a text longer than the column (by
+spaces on a `NO PAD` collation, or by anything else) sends the whole text,
+which the parameter has no room for, as `CAST(CAST(? AS VARCHAR(m) CHARACTER
+SET UTF8) AS VARCHAR(m) CHARACTER SET <column's>) COLLATE <column's>`: the
+inner cast takes the UTF-8 the scan sends, also on a `charset='NONE'`
+connection, and the outer one makes Firebird compare by the column's
+collation. (Cutting the text would not do: with characters that sort as two,
+such as `ä` as `ae`, a row can sort past a longer text.) The names come from
+the catalog with the column descriptions. Without them, past 5000 characters,
+and on `CHARACTER SET NONE` and `OCTETS` columns, the scan compares the text
+instead.
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,

@@ -258,15 +258,16 @@ by the scan to the rows it fetched. Two things to know:
   limit the rows of the result.
 - **Text is compared byte by byte, not by the column's collation.** This
   matters for a text longer than the column, when the column has a collation
-  such as `UNICODE_CI`: `<`, `<=`, `>` and `>=` follow the byte order, and
-  `'strasse'` does not find `'straße'` in a `VARCHAR(6)`. A text that is too
-  long only because of spaces at its end is sent to Firebird without them when
-  the collation is `PAD SPACE`, as all built-in collations are. With a `NO PAD`
-  collation it equals no row; for `<`, `<=`, `>` and `>=` it goes to Firebird
+  such as `UNICODE_CI`: `'strasse'` does not find `'straße'` in a
+  `VARCHAR(6)`. A text that is too long only because of spaces at its end is
+  sent to Firebird without them when the collation is `PAD SPACE`, as all
+  built-in collations are; with a `NO PAD` collation it equals no row. For
+  `<`, `<=`, `>` and `>=`, a text longer than the column goes to Firebird
   whole, cast to a `VARCHAR` of its length in the column's charset and
-  collation (except past 5000 characters, or when the scan could not read the
-  collation's name; then the scan compares it). A character the column's
-  charset lacks then fails the query, as it does for a text that fits.
+  collation (except past 5000 characters, on `CHARACTER SET NONE` and
+  `OCTETS` columns, or when the scan could not read the collation's name;
+  then the scan compares it). A character the column's charset lacks then
+  fails the query, as it does for a text that fits.
 
 An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
 `C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can miss
@@ -288,10 +289,11 @@ long list can fail instead). They are reported as `TEXT_IN_BYTEWISE` in
 `not_pushed_reasons`, so `SET firebird_unpushed_mode = 'error'` stops the query
 instead.
 
-A text `NOT IN` list always goes to Firebird, in lists of 1500 values (without
-the values the column can't hold, which DuckDB checks). Its
-values don't count toward the 15000 above, and past 32767 values the query
-fails with a Firebird error.
+A text `NOT IN` list goes to Firebird, in lists of 1500 values (without the
+values the column can't hold, which DuckDB checks), except on a
+`CHARACTER SET NONE` column without `none_encoding='strict'`, where DuckDB
+compares it. Its values don't count toward the 15000 above, and past 32767
+values the query fails with a Firebird error.
 
 DuckDB also answers a range whose ends are reversed in byte order, such as
 `C BETWEEN 'a' AND 'Z'`, with no rows, without asking Firebird. With a collation

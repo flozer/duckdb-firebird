@@ -319,16 +319,16 @@ abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
   para limitar as linhas do resultado.
 - **Texto e comparado byte a byte, sem a collation da coluna.** Isso importa
   para um texto maior que a coluna, quando a coluna tem uma collation como
-  `UNICODE_CI`: `<`, `<=`, `>` e `>=` seguem a ordem dos bytes, e `'strasse'`
-  nao encontra `'straße'` em um `VARCHAR(6)`. Um texto longo demais apenas
-  por causa de espacos no final e enviado ao Firebird sem eles quando a
-  collation e `PAD SPACE`, como todas as collations internas. Com uma collation
-  `NO PAD` ele nao e igual a nenhuma linha; para `<`, `<=`, `>` e `>=` ele vai
-  inteiro ao Firebird, convertido para um `VARCHAR` do seu tamanho no charset e
-  na collation da coluna (exceto acima de 5000 caracteres, ou quando o scan nao
-  conseguiu ler o nome da collation; nesses casos o scan o compara). Um
-  caractere que o charset da coluna nao tem faz a consulta falhar, como num
-  texto que cabe.
+  `UNICODE_CI`: `'strasse'` nao encontra `'straße'` em um `VARCHAR(6)`. Um
+  texto longo demais apenas por causa de espacos no final e enviado ao
+  Firebird sem eles quando a collation e `PAD SPACE`, como todas as
+  collations internas; com uma collation `NO PAD` ele nao e igual a nenhuma
+  linha. Para `<`, `<=`, `>` e `>=`, um texto maior que a coluna vai inteiro
+  ao Firebird, convertido para um `VARCHAR` do seu tamanho no charset e na
+  collation da coluna (exceto acima de 5000 caracteres, em colunas
+  `CHARACTER SET NONE` e `OCTETS`, ou quando o scan nao conseguiu ler o nome
+  da collation; nesses casos o scan o compara). Um caractere que o charset da
+  coluna nao tem faz a consulta falhar, como num texto que cabe.
 
 Um `OR` que mistura outras condicoes em uma coluna de texto
 (`C = 'a' OR C > 'x'`, `C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem
@@ -350,8 +350,10 @@ lista muito longa pode falhar). Eles aparecem
 como `TEXT_IN_BYTEWISE` em `not_pushed_reasons`, e com
 `SET firebird_unpushed_mode = 'error'` a consulta para com um erro.
 
-Uma lista `NOT IN` de texto sempre vai ao Firebird, em listas de 1500 valores
-(sem os valores que a coluna nao comporta, que o DuckDB confere). Seus valores nao contam para os 15000 acima, e com mais de 32767
+Uma lista `NOT IN` de texto vai ao Firebird, em listas de 1500 valores (sem
+os valores que a coluna nao comporta, que o DuckDB confere), exceto em uma
+coluna `CHARACTER SET NONE` sem `none_encoding='strict'`, onde o DuckDB a
+compara. Seus valores nao contam para os 15000 acima, e com mais de 32767
 valores a consulta falha com um erro do Firebird.
 
 O DuckDB tambem responde sem linhas, sem consultar o Firebird, a um intervalo

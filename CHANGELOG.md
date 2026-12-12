@@ -18,8 +18,9 @@
   list, the values that fit are still pushed. The same goes for dates
   Firebird can't hold in a `NOT IN` list. A text longer only by spaces at its
   end goes to Firebird without them when the column's collation is
-  `PAD SPACE`; with a `NO PAD` collation it equals no row, and `<`, `<=`, `>`,
-  `>=` still compare it by the collation (up to 5000 characters).
+  `PAD SPACE`; with a `NO PAD` collation it equals no row. `<`, `<=`, `>`,
+  `>=` compare a text longer than the column by the column's collation (up to
+  5000 characters).
 - On DuckDB 2.0.1, some filters that combine `OR`, `AND` and `NOT IN` stopped
   with `INTERNAL Error: Mismatch in input vector sizes`, after which the
   database had to be reopened.
