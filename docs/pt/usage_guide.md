@@ -136,6 +136,12 @@ build anterior. Confira com
 e, se precisar do build novo na hora, use o asset do release (abaixo; sufixo
 `-duckdb2` para o DuckDB v2.0).
 
+A v1.6.1 (release no GitHub) corrige scans que devolviam linhas erradas ou
+faltando sem erro; veja
+[release_notes_v1.6.1.md](release_notes_v1.6.1.md). Atualize se voce filtra
+colunas texto com collation, combina um filtro com `ORDER BY ... LIMIT` na
+mesma coluna, ou filtra datas que o Firebird nao guarda.
+
 A v1.6.0 permite que o `firebird_execute` rode `CREATE DATABASE` (fora da
 transacao DuckDB) e passa a ocultar tambem senhas sem aspas na telemetria e
 nos erros.

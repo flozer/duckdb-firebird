@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v1.6.1] - 2026-12-12
+
 ### Fixed
 
 - **Wrong rows**: a `WHERE` filter that could not be sent to Firebird was

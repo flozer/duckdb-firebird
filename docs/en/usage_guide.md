@@ -134,6 +134,12 @@ the previous build. Check with
 and, if you need the new build at once, use the release asset (below;
 `-duckdb2` suffix for DuckDB v2.0).
 
+v1.6.1 (GitHub release) fixes scans that returned wrong or missing rows
+without an error; see
+[release_notes_v1.6.1.md](release_notes_v1.6.1.md). Upgrade if you filter on
+text columns with a collation, combine a filter with `ORDER BY ... LIMIT` on
+the same column, or filter on dates Firebird can't hold.
+
 v1.6.0 lets `firebird_execute` run `CREATE DATABASE` (outside the DuckDB
 transaction) and hides unquoted passwords in telemetry and errors too.
 
