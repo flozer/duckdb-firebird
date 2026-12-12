@@ -247,6 +247,20 @@ without the server-side pushdown optimization. See `firebird_explain_pushdown`'s
 `view_heavy` / `view_heavy_reasons` columns below to check this ahead of
 time.
 
+#### Filters the scan applies itself
+
+A filter Firebird can't fully evaluate (see `UNSUPPORTED_OP` below) is applied
+by the scan to the rows it fetched. Two things to know:
+
+- **`row_limit` / `row_offset` count rows before that filter.** With
+  `row_limit=10`, such a filter can leave fewer than 10 rows, while a filter
+  that Firebird evaluates is applied before the limit. Use SQL `LIMIT` to
+  limit the rows of the result.
+- **Text is compared byte by byte, not by the column's collation.** This
+  matters for a text longer than the column, when the column has a collation
+  such as `UNICODE_CI`: `<`, `<=`, `>` and `>=` follow the byte order, and
+  `'strasse'` does not find `'straße'` in a `VARCHAR(6)`.
+
 #### View column type reconciliation
 
 When the scan target is a view, column types are reconciled against
@@ -1328,7 +1342,7 @@ Remedy per `not_pushed_reasons` code (the codes are a stable API):
 | Reason | Meaning | Remedy |
 |---|---|---|
 | `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed. With `none_pushdown=true` this means the literal had no byte in the target encoding (e.g. `'€'` under `iso8859_1`) or the column is a NONE text BLOB; without the flag, every text filter on NONE columns is gated. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (direct `firebird_scan` parameter or ATTACH option) to push `=` / `IN` over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` always stay client-side. Confirm with `firebird_explain_pushdown`. |
-| `UNSUPPORTED_OP` | The filter operator/shape/constant type has no Firebird SQL translation yet. | Simplify the predicate or accept DuckDB-side filtering. |
+| `UNSUPPORTED_OP` | The filter operator/shape/constant type has no Firebird SQL translation yet, or the constant does not fit the column. | Simplify the predicate or accept DuckDB-side filtering. |
 | `ROWID_OR_INVALID_COLUMN` | The filter targets the virtual rowid or a column outside the resolved schema. | Filter on real columns instead of `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | The filter's projected column could not be mapped back to a source column. | Check the query's column list / projection shape. |
 
@@ -1380,7 +1394,7 @@ Rejected input (raises an error):
 | `remote_sql` | VARCHAR | SQL that would be sent to Firebird; bind values appear as `?` — no literals, no connection-string fragments |
 | `projected_columns` | VARCHAR[] | Columns selected from Firebird (post projection-pruning) |
 | `pushed_filters` | VARCHAR[] | Predicates the scanner would push to Firebird |
-| `residual_filters` | VARCHAR[] | Predicates DuckDB would revalidate above the scan; always `len(residual_filters) == len(not_pushed_reasons)` |
+| `residual_filters` | VARCHAR[] | Predicates Firebird does not (fully) apply: the scan or DuckDB applies them to the fetched rows; always `len(residual_filters) == len(not_pushed_reasons)` |
 | `not_pushed_reasons` | VARCHAR[] | One coarse reason per `residual_filters` entry, same order; values: `NONE_CHARSET`, `UNSUPPORTED_OP`, `ROWID_OR_INVALID_COLUMN`, `UNSUPPORTED_PROJECTION_MAPPING` |
 | `limit_pushed` | BIGINT | `row_limit=` named-parameter value if it would be pushed to a Firebird `ROWS` clause; `NULL` for SQL `LIMIT` (DuckDB applies SQL `LIMIT` above the scan) |
 | `offset_pushed` | BIGINT | `row_offset=` named-parameter value if pushed; `NULL` otherwise |

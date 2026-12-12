@@ -237,6 +237,7 @@ bool ReconcileViewColumnTypes(FirebirdConnection &conn,
                 // the blob subtype instead).
                 FirebirdColumnDesc reconciled = live_cols[i];
                 reconciled.character_set_id = column_descs[i].character_set_id;
+                reconciled.char_length = column_descs[i].char_length;
                 column_descs[i] = reconciled;
                 column_types[i] = FirebirdToDuckDBType(reconciled,
                                                        numeric_widen_int64);

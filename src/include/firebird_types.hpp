@@ -32,6 +32,17 @@ void FirebirdAppendValue(FirebirdStatement &stmt,
                          idx_t target_offset,
                          NoneEncoding none_encoding = NoneEncoding::WIN1252);
 
+// Sets the row count of a chunk whose rows FirebirdAppendValue wrote. In
+// DuckDB v2.0 each vector has a size of its own, which the append doesn't
+// touch and DataChunk::SetCardinality doesn't either.
+inline void FirebirdSetRowCount(DataChunk &chunk, idx_t count) {
+#ifdef FIREBIRD_DUCKDB_V2
+    chunk.SetChildCardinality(count);
+#else
+    chunk.SetCardinality(count);
+#endif
+}
+
 // Quotes a Firebird identifier for inclusion in generated SQL. Per the SQL
 // standard Firebird upper-cases unquoted identifiers; we always emit
 // double-quoted forms to preserve the catalog casing.

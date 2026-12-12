@@ -74,8 +74,11 @@ Three pushdown axes are advertised on the `TableFunction`:
 ### Filter translation
 
 The scanner walks the `TableFilterSet` and emits Firebird-side WHERE
-fragments for the supported subset. Anything outside the subset stays in
-DuckDB and is re-applied above the scan (we set `filter_prune = false`).
+fragments for the supported subset. DuckDB does not check a filter again
+once it has handed it to the scan, so the scan applies whatever the remote
+SQL doesn't to the rows it fetched. Optional filters (the runtime ones of a
+join or of `ORDER BY ... LIMIT`) are the exception: DuckDB enforces those
+itself, and the scan can ignore them.
 
 | `TableFilterType`            | Translated to Firebird SQL?           |
 |---|---|
@@ -84,7 +87,8 @@ DuckDB and is re-applied above the scan (we set `filter_prune = false`).
 | `CONJUNCTION_AND/OR`         | ✅ recursive translation              |
 | `IN_FILTER`                  | ✅ `col IN (…)`                       |
 | `OPTIONAL_FILTER`            | ✅ unwrap → child translation         |
-| `STRUCT_EXTRACT`, `EXPRESSION_FILTER`, `DYNAMIC_FILTER` | ⛔ residual (DuckDB applies) |
+| `DYNAMIC_FILTER`             | ⛔ ignored (DuckDB enforces it)      |
+| Anything else, and a constant the column can't hold | ⛔ residual (the scan applies it) |
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,

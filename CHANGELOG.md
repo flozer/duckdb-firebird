@@ -2,6 +2,25 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Wrong rows**: a `WHERE` filter that could not be sent to Firebird was
+  applied by nobody, so the scan returned rows the query excludes, without an
+  error. The scan now applies every filter the remote SQL doesn't. Affected:
+  - a filter on the column of an `ORDER BY ... LIMIT`, such as
+    `WHERE ID > 100 ORDER BY ID LIMIT 10`. The filter also reaches Firebird
+    again, instead of reading the whole table;
+  - comparisons with `TIMESTAMP WITH TIME ZONE` and binary `BLOB` columns;
+  - comparisons with a date or time Firebird can't hold: infinite, before
+    the year 1, past the year 9999, or `TIME '24:00:00'` (since v1.5.0).
+- A text constant longer than the column (`C = 'abcdef'` on a `VARCHAR(5)`)
+  failed the scan. It is now compared by the scan. In an `IN` / `NOT IN`
+  list, the values that fit are still pushed. The same goes for dates
+  Firebird can't hold in a `NOT IN` list.
+- On DuckDB 2.0.1, some filters that combine `OR`, `AND` and `NOT IN` stopped
+  with `INTERNAL Error: Mismatch in input vector sizes`, after which the
+  database had to be reopened.
+
 ## [v1.6.0] - 2026-12-07
 
 ### Added
