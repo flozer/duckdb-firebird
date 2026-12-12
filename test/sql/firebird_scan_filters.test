@@ -777,9 +777,14 @@ true
 foreach source rw.main.SCAN_FILTERS_NPR rw.main.SCAN_FILTERS_NPR_V
 
 query I
-SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE Q BETWEEN 'abc      ' AND 'x    ';
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE Q BETWEEN 'abc      ' AND 'x      ';
 ----
 1,2,6
+
+query I
+SELECT len(string_split(array_to_string(pushed_filters, ' '), 'COLLATE "SCAN_FILTERS_PXW_NOPAD"')) - 1 FROM firebird_last_query();
+----
+2
 
 endloop
 

@@ -155,8 +155,9 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
     // NO PAD (or a collation we don't know): the text equals no row. To sort
     // it, Firebird needs all of it, which the parameter has no room for: it
     // goes in a cast to the column's charset and collation, as long as the
-    // text. Not on NONE, which counts bytes, and not past 5000 characters,
-    // where Firebird's index keys for ICU collations can overflow.
+    // text. Not past 5000 characters, where Firebird's index keys for ICU
+    // collations can overflow. (Not on NONE either, which counts bytes;
+    // Firebird 3 to 5 refuse NO PAD there, so this is only a guard.)
     if (!cast_length || !is_text || in_bytes || desc->charset_name.empty() || desc->collation_name.empty()) {
         return false;
     }

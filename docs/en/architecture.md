@@ -122,8 +122,7 @@ sends, also on a `charset='NONE'` connection, and the outer one makes Firebird
 compare by the column's collation. (Cutting the text would not do: with
 characters that sort as two, such as `ä` as `ae`, a row can sort past a
 longer text.) The names come from the catalog with the column descriptions.
-Without them, on `CHARACTER SET NONE` (which counts bytes) and past 5000
-characters, the scan compares the text instead.
+Without them, and past 5000 characters, the scan compares the text instead.
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,

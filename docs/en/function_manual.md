@@ -264,9 +264,9 @@ by the scan to the rows it fetched. Two things to know:
   the collation is `PAD SPACE`, as all built-in collations are. With a `NO PAD`
   collation it equals no row; for `<`, `<=`, `>` and `>=` it goes to Firebird
   whole, cast to a `VARCHAR` of its length in the column's charset and
-  collation (except on `CHARACTER SET NONE` and past 5000 characters, where the
-  scan compares it). A character the column's charset lacks then fails the
-  query, as it does for a text that fits.
+  collation (except past 5000 characters, or when the scan could not read the
+  collation's name; then the scan compares it). A character the column's
+  charset lacks then fails the query, as it does for a text that fits.
 
 An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
 `C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can miss
