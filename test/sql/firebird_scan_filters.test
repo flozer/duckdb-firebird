@@ -728,9 +728,79 @@ SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} >= '
 ----
 6
 
-endloop
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} < 'ação      ';
+----
+1,2,3,4,5,7
 
 endloop
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE NP < '😀😀😀😀😀  ';
+----
+7
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE NC >= '😀😀😀😀😀  ';
+----
+1,2,3,4,5,6
+
+endloop
+
+# Firebird gets the whole text, in the column's charset and collation.
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_NPR WHERE Q > 'abc      ';
+----
+3
+
+query II
+SELECT pushed_filters[1] LIKE '%"Q" > CAST(CAST(? AS VARCHAR(9) CHARACTER SET UTF8) AS VARCHAR(9) CHARACTER SET "WIN1252") COLLATE "SCAN_FILTERS_PXW_NOPAD"%',
+       len(residual_filters)
+FROM firebird_last_query();
+----
+true	0
+
+# A character that sorts as two ('ä' as 'ae', 'ß' as 'ss'): a row of 3
+# characters can sort past a text of 4.
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NPX (ID INTEGER NOT NULL PRIMARY KEY,
+    Q VARCHAR(3) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_PXW_NOPAD, U VARCHAR(3) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NPX VALUES (1, 'ä  ', 'ä  '), (2, 'ae', 'ae'), (3, 'ß  ', 'ß  '), (4, 'af', 'af');
+
+statement ok
+CREATE TEMP VIEW scan_filters_npx_none AS SELECT ID, U FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NPX', charset='NONE');
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM rw.main.SCAN_FILTERS_NPX WHERE Q > 'ae   ';
+----
+3,4
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM rw.main.SCAN_FILTERS_NPX WHERE Q < 'ss   ';
+----
+1,2,3,4
+
+foreach source rw.main.SCAN_FILTERS_NPX scan_filters_npx_none
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE U > 'ae   ';
+----
+3,4
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE U < 'ss   ';
+----
+1,2,3,4
+
+endloop
+
+statement ok
+DROP VIEW scan_filters_npx_none;
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NPX');
 
 statement ok
 DROP VIEW scan_filters_npr_none;

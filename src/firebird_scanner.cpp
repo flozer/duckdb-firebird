@@ -256,7 +256,8 @@ bool DatabaseCharsetIsNone(FirebirdConnection &conn) {
 static std::pair<FirebirdColumnDesc, LogicalType> MapFirebirdColumn(
     std::string name, int16_t field_type, int16_t sub_type, int16_t scale,
     int16_t length, int16_t charset_id, int16_t null_flag, int16_t char_length,
-    bool pad_space, NoneEncoding none_encoding, bool numeric_widen_int64) {
+    bool pad_space, std::string collation_name, std::string charset_name,
+    NoneEncoding none_encoding, bool numeric_widen_int64) {
     FirebirdColumnDesc desc;
     desc.name             = std::move(name);
     desc.sqltype          = field_type;
@@ -266,6 +267,8 @@ static std::pair<FirebirdColumnDesc, LogicalType> MapFirebirdColumn(
     desc.character_set_id = charset_id;
     desc.char_length      = char_length;
     desc.pad_space        = pad_space;
+    desc.collation_name   = std::move(collation_name);
+    desc.charset_name     = std::move(charset_name);
     // RDB$NULL_FLAG: 1 means NOT NULL; absent / 0 means nullable.
     desc.nullable         = (null_flag != 1);
 
@@ -347,7 +350,12 @@ void LoadTableSchema(FirebirdConnection &conn,
         "       COALESCE(f.RDB$CHARACTER_LENGTH, f.RDB$FIELD_LENGTH, 0), "
         "       (SELECT BIN_AND(c.RDB$COLLATION_ATTRIBUTES, 1) FROM RDB$COLLATIONS c "
         "         WHERE c.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
-        "           AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0)) "
+        "           AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0)), "
+        "       (SELECT TRIM(c.RDB$COLLATION_NAME) FROM RDB$COLLATIONS c "
+        "         WHERE c.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
+        "           AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0)), "
+        "       (SELECT TRIM(cs.RDB$CHARACTER_SET_NAME) FROM RDB$CHARACTER_SETS cs "
+        "         WHERE cs.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID) "
         "  FROM RDB$RELATION_FIELDS rf "
         "  JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE "
         " WHERE rf.RDB$RELATION_NAME = " + SqlLiteral(upper) + " "
@@ -359,7 +367,9 @@ void LoadTableSchema(FirebirdConnection &conn,
             cursor->GetText(0), cursor->GetShort(1), cursor->GetShort(2),
             cursor->GetShort(3), cursor->GetShort(4), cursor->GetShort(5),
             cursor->GetShort(6), cursor->GetShort(7),
-            !cursor->IsNull(8) && cursor->GetShort(8) == 1, none_encoding, numeric_widen_int64);
+            !cursor->IsNull(8) && cursor->GetShort(8) == 1,
+            cursor->IsNull(9) ? std::string() : cursor->GetText(9),
+            cursor->IsNull(10) ? std::string() : cursor->GetText(10), none_encoding, numeric_widen_int64);
         out_names.push_back(mapped.first.name);
         out_types.push_back(mapped.second);
         out_descs.push_back(std::move(mapped.first));
@@ -396,7 +406,12 @@ duckdb::vector<FirebirdTableSchema> LoadAllTableSchemas(
         "       r.RDB$VIEW_BLR IS NOT NULL, "
         "       (SELECT BIN_AND(c.RDB$COLLATION_ATTRIBUTES, 1) FROM RDB$COLLATIONS c "
         "         WHERE c.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
-        "           AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0)) "
+        "           AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0)), "
+        "       (SELECT TRIM(c.RDB$COLLATION_NAME) FROM RDB$COLLATIONS c "
+        "         WHERE c.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
+        "           AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0)), "
+        "       (SELECT TRIM(cs.RDB$CHARACTER_SET_NAME) FROM RDB$CHARACTER_SETS cs "
+        "         WHERE cs.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID) "
         "  FROM RDB$RELATION_FIELDS rf "
         "  JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE "
         "  JOIN RDB$RELATIONS r ON r.RDB$RELATION_NAME = rf.RDB$RELATION_NAME "
@@ -415,7 +430,9 @@ duckdb::vector<FirebirdTableSchema> LoadAllTableSchemas(
             cursor->GetText(1), cursor->GetShort(2), cursor->GetShort(3),
             cursor->GetShort(4), cursor->GetShort(5), cursor->GetShort(6),
             cursor->GetShort(7), cursor->GetShort(8),
-            !cursor->IsNull(10) && cursor->GetShort(10) == 1, none_encoding, numeric_widen_int64);
+            !cursor->IsNull(10) && cursor->GetShort(10) == 1,
+            cursor->IsNull(11) ? std::string() : cursor->GetText(11),
+            cursor->IsNull(12) ? std::string() : cursor->GetText(12), none_encoding, numeric_widen_int64);
         if (!current || current->table_name != rel) {
             FirebirdTableSchema ts;
             ts.table_name = rel;

@@ -135,6 +135,10 @@ struct FirebirdColumnDesc {
     // The column's collation is PAD SPACE: spaces at the end don't count.
     // False for NO PAD, and when it isn't known.
     bool pad_space = false;
+    // Names of the column's charset and collation, as stored in the catalog;
+    // empty when not known.
+    std::string charset_name;
+    std::string collation_name;
     bool nullable = true;
 };
 

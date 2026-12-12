@@ -12,8 +12,9 @@ namespace duckdb {
 // column, which fail the whole statement. When only spaces at the end don't
 // fit, they are cut from `value` if the collation is PAD SPACE. Otherwise
 // the text equals no row, and the answer is false. For `<`, `<=`, `>` and
-// `>=`, pass `cast_length`: one space is kept, and it gets the length of a
-// VARCHAR the parameter must be cast to (0 when no cast is needed).
+// `>=`, pass `cast_length`: on a NO PAD CHAR / VARCHAR it gets the length of
+// the VARCHAR, in the column's charset and collation, that the whole text
+// must be cast to (0 when no cast is needed).
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length = nullptr);
 
 // Firebird 3 and 4 take at most this many values in one IN list.

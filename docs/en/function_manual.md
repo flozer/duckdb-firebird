@@ -263,8 +263,8 @@ by the scan to the rows it fetched. Two things to know:
   long only because of spaces at its end is sent to Firebird without them when
   the collation is `PAD SPACE`, as all built-in collations are. With a `NO PAD`
   collation it equals no row; for `<`, `<=`, `>` and `>=` it goes to Firebird
-  with one space past the column's length, as a `VARCHAR` one character longer
-  than the column, which Firebird compares by the column's collation.
+  whole, cast to a `VARCHAR` of its length in the column's charset and
+  collation.
 
 An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
 `C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can miss
