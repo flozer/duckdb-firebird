@@ -2657,6 +2657,15 @@ static void FirebirdScanPushdownComplexFilter(
         return QuoteIdent(bind.column_names[src_col_idx]);
     };
 
+    // Records why a filter stays in DuckDB. DuckDB can call this hook twice for
+    // one scan and passes the filters it kept both times, so each filter is
+    // recorded once.
+    auto gate = [&](const char *reason, const Expression &filter) {
+        if (bind.gated_complex_seen.insert(std::string(reason) + '\x1f' + filter.ToString()).second) {
+            bind.gated_complex_reasons.push_back(reason);
+        }
+    };
+
     // An IN list is taken over only when the statement has room for it and the
     // NOT IN lists. DuckDB can call this twice for one scan (the second time
     // with the filters above a CTE), so some may be pushed already.
@@ -2693,7 +2702,7 @@ static void FirebirdScanPushdownComplexFilter(
                     // server-side. DuckDB still applies it post-transcode;
                     // record the reason so the pushdown report isn't blind
                     // to the gate. See Phase 4 #3.
-                    bind.gated_complex_reasons.push_back("NONE_CHARSET");
+                    gate("NONE_CHARSET", **it);
                     ++it;
                     continue;
                 }
@@ -2773,7 +2782,7 @@ static void FirebirdScanPushdownComplexFilter(
                 // Left to DuckDB, which compares byte by byte: rows equal only
                 // by the collation or by trailing spaces can be missing.
                 if (desc.sqltype == SQL_TEXT || desc.sqltype == SQL_VARYING) {
-                    bind.gated_complex_reasons.push_back("TEXT_IN_BYTEWISE");
+                    gate("TEXT_IN_BYTEWISE", **it);
                 }
             }
         }
@@ -2818,7 +2827,7 @@ static void FirebirdScanPushdownComplexFilter(
                         // cannot evaluate `=` / IN on BLOB values, so this
                         // can never push. Record the stable gate reason —
                         // the filter stays in DuckDB (re-applied above).
-                        bind.gated_complex_reasons.push_back("NONE_CHARSET");
+                        gate("NONE_CHARSET", **it);
                     }
                     ++it;
                     continue;
@@ -2849,7 +2858,7 @@ static void FirebirdScanPushdownComplexFilter(
                     // erase — DuckDB re-applies the original predicate
                     // above the scan — and record NONE_CHARSET so
                     // telemetry + firebird_unpushed_mode stay truthful.
-                    bind.gated_complex_reasons.push_back("NONE_CHARSET");
+                    gate("NONE_CHARSET", **it);
                     ++it;
                     continue;
                 }
@@ -2887,7 +2896,7 @@ static void FirebirdScanPushdownComplexFilter(
                 idx_t src;
                 if (!resolve_src_col(projected_col, src)) { ++it; continue; }
                 if (is_none_text_gated(src)) {
-                    bind.gated_complex_reasons.push_back("NONE_CHARSET");
+                    gate("NONE_CHARSET", **it);
                     ++it;
                     continue;
                 }

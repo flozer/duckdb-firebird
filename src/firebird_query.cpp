@@ -146,27 +146,29 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
         }
     }
     if (end == text.size()) return true;
+    if (desc->character_set_id == 1) return false;
     // Only spaces don't fit. With a PAD SPACE collation they don't count.
-    if (desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) return false;
-    if (desc->pad_space) {
+    const bool only_spaces = text.find_first_not_of(' ', end) == std::string::npos;
+    if (only_spaces && desc->pad_space) {
         value = Value(text.substr(0, end));
         return true;
     }
-    // NO PAD (or a collation we don't know): the text equals no row. To sort
-    // it, Firebird needs all of it, which the parameter has no room for: it
-    // goes in a cast to the column's charset and collation, as long as the
-    // text. Not past 5000 characters, where Firebird's index keys for ICU
-    // collations can overflow. (Not on NONE either, which counts bytes;
-    // Firebird 3 to 5 refuse NO PAD there, so this is only a guard.)
+    // Otherwise the text equals no row. To sort it, Firebird needs all of it,
+    // which the parameter has no room for: it goes in a cast to the column's
+    // charset and collation, as long as the text. Not past 5000 characters,
+    // where Firebird's index keys for ICU collations can overflow. Not on NONE
+    // either, which counts bytes.
     if (!cast_length || !is_text || in_bytes || desc->charset_name.empty() || desc->collation_name.empty()) {
         return false;
     }
-    idx_t chars = 0;
+    // UNICODE_FSS sizes a VARCHAR in 3-byte units, and a 4-byte character
+    // takes two of them: there the length is the text's bytes.
+    idx_t length = 0;
     for (const char c : text) {
-        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++chars;
+        if (desc->character_set_id == 3 || (static_cast<unsigned char>(c) & 0xC0) != 0x80) ++length;
     }
-    if (chars > 5000) return false;
-    *cast_length = chars;
+    if (length > 5000) return false;
+    *cast_length = length;
     return true;
 }
 
