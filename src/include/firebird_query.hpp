@@ -15,8 +15,9 @@ namespace duckdb {
 // `>=`, pass `cast_length`: on a CHAR / VARCHAR it gets the length of the
 // VARCHAR, in the column's charset and collation, that the whole text must
 // be cast to (0 when no cast is needed). The answer stays false past 5000
-// characters, on NONE and OCTETS, and when the names of the column's charset
-// and collation are not known.
+// characters (bytes on UNICODE_FSS), on NONE and OCTETS, and when the names
+// of the column's charset and collation are not known. UNICODE_FSS counts a
+// 4-byte character as two.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length = nullptr);
 
 // Firebird 3 and 4 take at most this many values in one IN list.

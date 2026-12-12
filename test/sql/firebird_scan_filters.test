@@ -218,6 +218,13 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI NOT IN ('MARIA', 'abcdefghijklmn
 1
 2
 
+# Firebird gets the values that fit, once, although DuckDB hands the list to
+# the scan twice.
+query I
+SELECT len(string_split(remote_sql, '"CI" NOT IN (')) - 1 FROM firebird_last_query();
+----
+1
+
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI <> 'MARIA' AND CI <> 'abcdefghijklmnop' ORDER BY ID;
 ----
@@ -234,6 +241,9 @@ SELECT ID FROM (SELECT ID FROM rw.main.SCAN_FILTERS_CI
 
 # A range with a text longer than the column goes to Firebird whole, in the
 # column's collation: 'maria' is before 'MARIAzzzzzzz' only ignoring case.
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE INDEX SCAN_FILTERS_CI_CI ON SCAN_FILTERS_CI (CI)');
+
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI < 'MARIAzzzzzzz' ORDER BY ID;
 ----
@@ -241,12 +251,28 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI < 'MARIAzzzzzzz' ORDER BY ID;
 2
 3
 
+# The column is cast too, so that Firebird doesn't look the text up in the
+# index.
 query TI
-SELECT array_to_string(pushed_filters, ' ') LIKE '%"CI" < CAST(CAST(? AS VARCHAR(12) CHARACTER SET UTF8) AS VARCHAR(12) CHARACTER SET "UTF8") COLLATE "UNICODE_CI"%',
+SELECT array_to_string(pushed_filters, ' ') LIKE '%CAST("CI" AS VARCHAR(10) CHARACTER SET "UTF8") COLLATE "UNICODE_CI" < CAST(CAST(? AS VARCHAR(12) CHARACTER SET UTF8) AS VARCHAR(12) CHARACTER SET "UTF8") COLLATE "UNICODE_CI"%',
        len(residual_filters)
 FROM firebird_last_query();
 ----
 true	0
+
+# Looked up in the index, a text this long fails: its key is too long.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI > repeat('a', 3000) ORDER BY ID;
+----
+1
+2
+3
+
+# A character the column's charset lacks fails the query, as in Firebird.
+statement error
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE P < 'Жzzzzzzzzzz';
+----
+Cannot transliterate
 
 query I
 SELECT count(*) FROM rw.main.SCAN_FILTERS_CI WHERE CI >= 'MARIAzzzzzzz';
@@ -460,6 +486,16 @@ SELECT len(list_filter(not_pushed_reasons, lambda r: r = 'TEXT_IN_BYTEWISE')),
 FROM firebird_last_query();
 ----
 1	1
+
+# Two such lists, twice. (Added for coverage.)
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ') AND K IN (''maria'',' || getvariable('long_list') || ')');
+----
+
+query I
+SELECT len(list_filter(not_pushed_reasons, lambda r: r = 'TEXT_IN_BYTEWISE')) FROM firebird_last_query();
+----
+2
 
 query II
 SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE'), list_contains(residual_filters, 'complex_filter[text_in]')
@@ -838,13 +874,13 @@ SELECT count(*) FROM rw.main.SCAN_FILTERS_NPR WHERE Q > 'abc      ';
 3
 
 query II
-SELECT contains(pushed_filters[1], '"Q" > CAST(CAST(? AS VARCHAR(9) CHARACTER SET UTF8) AS VARCHAR(9) CHARACTER SET "WIN1252") COLLATE "SCAN_FILTERS_PXW_NOPAD"'),
+SELECT contains(pushed_filters[1], 'CAST("Q" AS VARCHAR(5) CHARACTER SET "WIN1252") COLLATE "SCAN_FILTERS_PXW_NOPAD" > CAST(CAST(? AS VARCHAR(9) CHARACTER SET UTF8) AS VARCHAR(9) CHARACTER SET "WIN1252") COLLATE "SCAN_FILTERS_PXW_NOPAD"'),
        len(residual_filters)
 FROM firebird_last_query();
 ----
 true	0
 
-# The same through a view, and BETWEEN (two casts).
+# The same through a view, and BETWEEN (two comparisons, each with two casts).
 statement ok
 SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_NPR_V AS SELECT ID, Q FROM SCAN_FILTERS_NPR');
 
@@ -868,7 +904,7 @@ SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE Q BETWEEN '
 query I
 SELECT len(string_split(array_to_string(pushed_filters, ' '), 'COLLATE "SCAN_FILTERS_PXW_NOPAD"')) - 1 FROM firebird_last_query();
 ----
-2
+4
 
 endloop
 
@@ -980,6 +1016,24 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE F < '😀😀😀😀' ORDER BY ID;
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE F > 'abcd' ORDER BY ID;
 ----
+2
+
+# UNICODE_FSS counts an emoji as two characters: '😀😀' doesn't fit in 3.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE F IN ('😀😀', 'x') ORDER BY ID;
+----
+2
+
+# The next two were added for coverage.
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_CS WHERE F = '😀😀';
+----
+0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE F < '😀😀' ORDER BY ID;
+----
+1
 2
 
 # KOI8R puts 'ж' before 'Ж'; UTF-8 puts it after.

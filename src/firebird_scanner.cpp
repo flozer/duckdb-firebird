@@ -2665,6 +2665,9 @@ static void FirebirdScanPushdownComplexFilter(
             bind.gated_complex_reasons.push_back(reason);
         }
     };
+    // A NOT IN pushed in part stays in `filters` for DuckDB: the second call
+    // must not push it again.
+    auto not_in_key = [](const Expression &filter) { return "NOT IN\x1f" + filter.ToString(); };
 
     // An IN list is taken over only when the statement has room for it and the
     // NOT IN lists. DuckDB can call this twice for one scan (the second time
@@ -2678,7 +2681,7 @@ static void FirebirdScanPushdownComplexFilter(
         duckdb::vector<Value> values;
         idx_t src = 0;
         if (!TryExtractNotIn(*filter, projected_col, values) || !resolve_src_col(projected_col, src) ||
-            is_none_text_gated(src)) {
+            is_none_text_gated(src) || bind.gated_complex_seen.count(not_in_key(*filter))) {
             continue;
         }
         // See below: a long list of numbers is left to DuckDB.
@@ -2913,6 +2916,11 @@ static void FirebirdScanPushdownComplexFilter(
                 }
                 // Firebird gets the values the column can hold. If others
                 // are left out, DuckDB still checks the whole list.
+                const std::string key = not_in_key(**it);
+                if (bind.gated_complex_seen.count(key)) {
+                    ++it;
+                    continue;
+                }
                 const FirebirdColumnDesc *desc =
                     src < bind.column_descs.size() ? &bind.column_descs[src] : nullptr;
                 FirebirdBindData::ExtraPredicate ep;
@@ -2934,6 +2942,7 @@ static void FirebirdScanPushdownComplexFilter(
                 if (all_pushed) {
                     it = filters.erase(it);
                 } else {
+                    bind.gated_complex_seen.insert(key);
                     ++it;
                 }
                 continue;

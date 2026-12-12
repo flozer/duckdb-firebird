@@ -128,6 +128,8 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
 
     idx_t limit;
     bool in_bytes = false;
+    // UNICODE_FSS counts a 4-byte character as two.
+    const bool fss = desc->character_set_id == 3;
     const bool is_text = desc->sqltype == SQL_TEXT || desc->sqltype == SQL_VARYING;
     if (IsDecfloatType(desc->sqltype)) {
         limit = 64;  // compared as CAST(... AS VARCHAR(64))
@@ -141,8 +143,10 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
     // Where the text stops fitting: the byte after `limit` characters.
     size_t end = 0;
     for (idx_t units = 0; end < text.size(); ++end) {
-        if (in_bytes || (static_cast<unsigned char>(text[end]) & 0xC0) != 0x80) {
-            if (++units > limit) break;
+        const auto byte = static_cast<unsigned char>(text[end]);
+        if (in_bytes || (byte & 0xC0) != 0x80) {
+            units += fss && byte >= 0xF0 ? 2 : 1;
+            if (units > limit) break;
         }
     }
     if (end == text.size()) return true;
@@ -156,8 +160,7 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
     // Otherwise the text equals no row. To sort it, Firebird needs all of it,
     // which the parameter has no room for: it goes in a cast to the column's
     // charset and collation, as long as the text. Not past 5000 characters,
-    // where Firebird's index keys for ICU collations can overflow. Not on NONE
-    // either, which counts bytes.
+    // well within a VARCHAR. Not on NONE either, which counts bytes.
     if (!cast_length || !is_text || in_bytes || desc->charset_name.empty() || desc->collation_name.empty()) {
         return false;
     }
@@ -165,7 +168,7 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
     // takes two of them: there the length is the text's bytes.
     idx_t length = 0;
     for (const char c : text) {
-        if (desc->character_set_id == 3 || (static_cast<unsigned char>(c) & 0xC0) != 0x80) ++length;
+        if (fss || (static_cast<unsigned char>(c) & 0xC0) != 0x80) ++length;
     }
     if (length > 5000) return false;
     *cast_length = length;
@@ -196,14 +199,23 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
         idx_t cast_length = 0;
         if (!FirebirdColumnTakes(column.desc, constant, ordering ? &cast_length : nullptr)) return result;
         std::string operand = "?";
+        std::string column_sql = column.sql;
         if (cast_length) {
             // The parameter arrives as UTF-8, also on a charset='NONE'
             // connection; Firebird converts it to the column's charset.
+            const auto &desc = *column.desc;
+            const std::string charset = QuoteIdent(desc.charset_name);
+            const std::string collation = QuoteIdent(desc.collation_name);
             const std::string len = std::to_string(cast_length);
             operand = "CAST(CAST(? AS VARCHAR(" + len + ") CHARACTER SET UTF8) AS VARCHAR(" + len + ") CHARACTER SET " +
-                      QuoteIdent(column.desc->charset_name) + ") COLLATE " + QuoteIdent(column.desc->collation_name);
+                      charset + ") COLLATE " + collation;
+            // The column is cast too, so that Firebird doesn't look the text up
+            // in an index: its key could exceed the index's key size, which
+            // fails the query.
+            column_sql = "CAST(" + column.sql + (desc.sqltype == SQL_TEXT ? " AS CHAR(" : " AS VARCHAR(") +
+                         std::to_string(desc.char_length) + ") CHARACTER SET " + charset + ") COLLATE " + collation;
         }
-        result.sql = column.sql + " " + op + " " + operand;
+        result.sql = column_sql + " " + op + " " + operand;
         result.exact = true;
         params_out.push_back(constant);
         return result;

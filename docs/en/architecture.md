@@ -117,15 +117,19 @@ only spaces past the column's length is sent without them when the collation is
 `PAD SPACE` (`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions),
 and equals no row otherwise. A range with a text longer than the column (by
 spaces on a `NO PAD` collation, or by anything else) sends the whole text,
-which the parameter has no room for, as `CAST(CAST(? AS VARCHAR(m) CHARACTER
-SET UTF8) AS VARCHAR(m) CHARACTER SET <column's>) COLLATE <column's>`: the
-inner cast takes the UTF-8 the scan sends, also on a `charset='NONE'`
-connection, and the outer one makes Firebird compare by the column's
-collation. (Cutting the text would not do: with characters that sort as two,
+which the parameter has no room for, as `CAST(<column> AS VARCHAR(n) CHARACTER
+SET <column's>) COLLATE <column's> < CAST(CAST(? AS VARCHAR(m) CHARACTER SET
+UTF8) AS VARCHAR(m) CHARACTER SET <column's>) COLLATE <column's>` (`CHAR(n)`
+for a `CHAR` column). The inner cast takes the UTF-8 the scan sends, also on a
+`charset='NONE'` connection, and the outer one makes Firebird compare by the
+column's collation. The column is cast so that Firebird doesn't look the text
+up in an index: the key of a long text can exceed the index's key size (2048
+bytes on an 8 KB page, about 680 CJK characters with `UNICODE_CI`), which fails
+the query. (Cutting the text would not do: with characters that sort as two,
 such as `ä` as `ae`, a row can sort past a longer text.) The names come from
-the catalog with the column descriptions. Without them, past 5000 characters,
-and on `CHARACTER SET NONE` and `OCTETS` columns, the scan compares the text
-instead.
+the catalog with the column descriptions. Without them, past 5000 characters
+(bytes on `UNICODE_FSS`, which counts a 4-byte character as two), and on
+`CHARACTER SET NONE` and `OCTETS` columns, the scan compares the text instead.
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,

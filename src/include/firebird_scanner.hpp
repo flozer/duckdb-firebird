@@ -114,7 +114,8 @@ struct FirebirdBindData : public TableFunctionData {
     // predicate did not reach Firebird. Surfaced as NONE_CHARSET entries in
     // not_pushed_reasons, with a matching residual_filters placeholder.
     duckdb::vector<std::string> gated_complex_reasons;
-    // reason + filter text of each entry above, to record a filter once.
+    // reason + filter text of each entry above, to record a filter once, and
+    // the text of each NOT IN pushed in part, to push it once.
     std::unordered_set<std::string> gated_complex_seen;
     // How to handle Firebird text columns whose CHARACTER SET is NONE
     // (server does NOT transliterate, so the bytes arriving in our

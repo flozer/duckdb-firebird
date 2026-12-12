@@ -20,7 +20,7 @@
   end goes to Firebird without them when the column's collation is
   `PAD SPACE`; with a `NO PAD` collation it equals no row. `<`, `<=`, `>`,
   `>=` compare a text longer than the column by the column's collation (up to
-  5000 characters).
+  5000 characters, not on `CHARACTER SET NONE` and `OCTETS` columns).
 - On DuckDB 2.0.1, some filters that combine `OR`, `AND` and `NOT IN` stopped
   with `INTERNAL Error: Mismatch in input vector sizes`, after which the
   database had to be reopened.
@@ -36,6 +36,9 @@
   `firebird_unpushed_mode = 'error'` stops the query.
 - On Firebird 3 and 4, an `IN` or `NOT IN` list of more than 1500 values failed
   the scan.
+- On a `UNICODE_FSS` column, which counts a 4-byte character (an emoji) as two,
+  an `IN` value with such characters that doesn't fit failed the scan.
+- A `NOT IN` list with a value the column can't hold reached Firebird twice.
 - `IN` lists (on DuckDB 1.5) and `NOT IN` lists with more values than a Firebird
   statement takes (32767) failed the scan. Text `NOT IN` lists that long still
   do.

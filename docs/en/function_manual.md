@@ -264,10 +264,11 @@ by the scan to the rows it fetched. Two things to know:
   built-in collations are; with a `NO PAD` collation it equals no row. For
   `<`, `<=`, `>` and `>=`, a text longer than the column goes to Firebird
   whole, cast to a `VARCHAR` of its length in the column's charset and
-  collation (except past 5000 characters, on `CHARACTER SET NONE` and
-  `OCTETS` columns, or when the scan could not read the collation's name;
-  then the scan compares it). A character the column's charset lacks then
-  fails the query, as it does for a text that fits.
+  collation; Firebird then doesn't use an index for that comparison. The
+  scan compares it instead past 5000 characters (5000 bytes on
+  `UNICODE_FSS`), on `CHARACTER SET NONE` and `OCTETS` columns, and when it
+  could not read the collation's name. A character the column's charset
+  lacks fails the query, as it does for a text that fits.
 
 An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
 `C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can miss
