@@ -341,11 +341,28 @@ SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARI
 2
 3
 
+# Firebird got the whole list, split by 1500 values.
+query III
+SELECT len(string_split(remote_sql, '?')) - 1 = ${count} + 2,
+       len(string_split(remote_sql, '"CI" IN (')) - 1 = ceil((${count} + 2) / 1500),
+       len(residual_filters)
+FROM firebird_last_query();
+----
+true	true	0
+
 query I
 SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K NOT IN (''maria'',' || getvariable('long_list') || ',''zed'')') ORDER BY ID;
 ----
 1
 2
+
+query III
+SELECT len(string_split(remote_sql, '?')) - 1 = ${count} + 2,
+       len(string_split(remote_sql, '"K" NOT IN (')) - 1 = ceil((${count} + 2) / 1500),
+       len(residual_filters)
+FROM firebird_last_query();
+----
+true	true	0
 
 query I
 SELECT ID FROM query('SELECT ID FROM firebird_scan(''${FIREBIRD_RW_DB}'', ''SCAN_FILTERS_CI'', none_pushdown=true) WHERE N IN (''abc'',' || getvariable('long_list') || ',''zz'')') ORDER BY ID;
@@ -363,6 +380,40 @@ query I
 SELECT ID FROM query('SELECT ID FROM firebird_scan(''${FIREBIRD_RW_DB}'', ''SCAN_FILTERS_CI'') WHERE CI IN (''maria'',' || getvariable('long_list') || ') AND K IN (''maria'',' || getvariable('long_list') || ')');
 ----
 3
+
+# The other list is compared byte by byte, by DuckDB or by the scan. The scan
+# says so.
+query II
+SELECT len(string_split(array_to_string(pushed_filters, ' '), '"CI" IN (')) - 1,
+       list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE')
+FROM firebird_last_query();
+----
+7	true
+
+# More values than the scan takes over. DuckDB compares them byte by byte, so
+# 'MARIA' finds no row here, while Firebird finds 'maria'. That gives no error,
+# except with firebird_unpushed_mode = 'error'.
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(16000) t(i));
+
+statement ok
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ')');
+
+query I
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE') FROM firebird_last_query();
+----
+true
+
+statement ok
+SET firebird_unpushed_mode = 'error';
+
+statement error
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ')');
+----
+TEXT_IN_BYTEWISE
+
+statement ok
+SET firebird_unpushed_mode = 'silent';
 
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (SELECT unnest(range(0, 10000, 2))) ORDER BY ID;
@@ -499,7 +550,7 @@ SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NP (
     ID INTEGER NOT NULL PRIMARY KEY, V VARCHAR(5) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD)');
 
 statement ok
-INSERT INTO rw.main.SCAN_FILTERS_NP VALUES (1, 'abcde'), (2, 'abc');
+INSERT INTO rw.main.SCAN_FILTERS_NP VALUES (1, 'abcde'), (2, 'abc'), (3, '😀😀😀😀😀');
 
 query I
 SELECT count(*) FROM rw.main.SCAN_FILTERS_NP WHERE V = 'abcde  ';
@@ -516,12 +567,107 @@ SELECT ID FROM rw.main.SCAN_FILTERS_NP WHERE V NOT IN ('abcde  ', 'zed') ORDER B
 ----
 1
 2
+3
+
+# The value fills all 20 bytes of the parameter, and a space more.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NP WHERE V IN ('😀😀😀😀😀 ', 'abc') ORDER BY ID;
+----
+2
+
+# A charset of one byte per character: the parameter has 5 bytes.
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_W_NOPAD FOR WIN1252 FROM WIN1252 NO PAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_WNP (
+    ID INTEGER NOT NULL PRIMARY KEY, W VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_W_NOPAD)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_WNP VALUES (1, 'abcde'), (2, 'abc'), (3, 'abc  ');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_WNP_V AS SELECT ID, W FROM SCAN_FILTERS_WNP');
+
+statement ok
+CREATE TEMP VIEW scan_filters_wnp_none AS SELECT * FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_WNP', charset='NONE');
+
+foreach source rw.main.SCAN_FILTERS_WNP rw.main.SCAN_FILTERS_WNP_V scan_filters_wnp_none
+
+query I
+SELECT ID FROM ${source} WHERE W IN ('abcde  ', 'abc') ORDER BY ID;
+----
+2
+
+query I
+SELECT ID FROM ${source} WHERE W NOT IN ('abcde  ', 'zz') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM ${source} WHERE W = 'abcde  ';
+----
+0
+
+query I
+SELECT ID FROM ${source} WHERE W = 'abc  ' ORDER BY ID;
+----
+3
+
+endloop
+
+statement ok
+DROP VIEW scan_filters_wnp_none;
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_WNP_V');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_WNP');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_W_NOPAD');
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NP');
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_NOPAD');
+
+# Lists the scan can't send for the column's charset are left to DuckDB, with
+# a reason: a UNICODE_FSS value longer than the column (a row can hold more
+# characters than declared), a character the scan can't check against KOI8R.
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_CS (
+    ID INTEGER NOT NULL PRIMARY KEY, F VARCHAR(3) CHARACTER SET UNICODE_FSS, R VARCHAR(5) CHARACTER SET KOI8R)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_CS VALUES (1, 'abc', 'abc'), (2, 'x', 'Ж');
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE F IN ('abcd', 'x') ORDER BY ID;
+----
+2
+
+query I
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE') FROM firebird_last_query();
+----
+true
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE R IN ('Ж', 'zz') ORDER BY ID;
+----
+2
+
+query I
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE') FROM firebird_last_query();
+----
+true
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_CS');
 
 # A NONE connection: a parameter takes as many bytes as the column.
 query I

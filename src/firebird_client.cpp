@@ -1186,9 +1186,7 @@ FirebirdStatement::FirebirdStatement(FirebirdConnection &conn,
             types.push_back(p.type());
         }
         FirebirdParamEncoder encoder(*this, types, NoneEncoding::STRICT);
-        vector<Value> values(params.begin(), params.end());
-        encoder.CutSpaces(values);
-        encoder.Encode(values);
+        encoder.Encode(vector<Value>(params.begin(), params.end()));
 
         ISC_STATUS status[20] = {};
         isc_dsql_execute(status, &conn_.tr(), &stmt_, 1, in_sqlda_);

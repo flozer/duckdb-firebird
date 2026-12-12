@@ -96,8 +96,9 @@ it as an optional filter and compare the rows again byte by byte, which drops
 those that match only by the column's collation or ignoring trailing spaces.
 Some filters are still left to DuckDB, and can drop such rows:
 
-- lists of more than 15000 values, all lists of the query together (fewer when
-  a column is longer than 66 characters);
+- lists of more than 15000 values, all `IN` lists of the query together (fewer
+  when a column is longer than 66 characters, or when `NOT IN` lists take most
+  of the 32767 parameters of a statement);
 - a list with a non-ASCII value, on a charset other than UTF8, WIN1252 and
   ISO8859_1;
 - a list on a `CHARACTER SET NONE` column, without `none_pushdown` (`IN` only) or
@@ -105,6 +106,15 @@ Some filters are still left to DuckDB, and can drop such rows:
 - a list on a text `BLOB` column, or with a value longer than a `UNICODE_FSS`
   column;
 - an `OR` that mixes other conditions, such as `col = 'a' OR col > 'b'`.
+
+A list that is too long, has such a non-ASCII value or such a `UNICODE_FSS`
+value gives no error by itself: it adds `TEXT_IN_BYTEWISE` to
+`not_pushed_reasons`, which `firebird_unpushed_mode = 'error'` turns into one.
+A text `NOT IN` list always goes to Firebird whole, in lists of 1500 values;
+past 32767 values the statement fails. A value with only spaces past the
+column's length is sent without them when the collation is `PAD SPACE`
+(`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions), and equals no
+row otherwise.
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,

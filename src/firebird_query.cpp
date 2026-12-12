@@ -112,9 +112,12 @@ struct TranslatedFilter {
     // The predicate to push; empty when there is nothing to push. It never
     // excludes a row the filter keeps.
     std::string sql;
-    // False when `sql` keeps rows the filter excludes (or is empty): the
-    // scan must then apply the filter itself, because DuckDB does not check
-    // a filter again once it has handed it to the scan.
+    // True when the scan has nothing left to apply: `sql` keeps exactly the
+    // filter's rows, or DuckDB checks the filter again itself (an optional
+    // filter, the moving bound of ORDER BY ... LIMIT). False when the scan
+    // must apply the filter: `sql` keeps rows the filter excludes, or is
+    // empty, and DuckDB doesn't check a filter again once it has handed it
+    // to the scan.
     bool exact = false;
 };
 
@@ -141,10 +144,12 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
         }
     }
     if (end == text.size()) return true;
-    // Only spaces don't fit. The column's collation decides whether they count
-    // (NO PAD) or not, and one of them says the same as many.
-    if (desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) return false;
-    value = Value(text.substr(0, end + 1));
+    // Only spaces don't fit. With a PAD SPACE collation they don't count. With
+    // NO PAD (or a collation we don't know) the text equals no row.
+    if (!desc->pad_space || desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) {
+        return false;
+    }
+    value = Value(text.substr(0, end));
     return true;
 }
 

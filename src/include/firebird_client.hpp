@@ -132,6 +132,9 @@ struct FirebirdColumnDesc {
     // Declared length of a CHAR / VARCHAR table column: characters, or bytes
     // for NONE and OCTETS. 0 = unknown.
     int16_t char_length = 0;
+    // The column's collation is PAD SPACE: spaces at the end don't count.
+    // False for NO PAD, and when it isn't known.
+    bool pad_space = false;
     bool nullable = true;
 };
 

@@ -515,18 +515,6 @@ vector<FirebirdParamEncoder::Layout> FirebirdParamEncoder::GetLayout() const {
     return out;
 }
 
-void FirebirdParamEncoder::CutSpaces(vector<Value> &values) const {
-    for (idx_t i = 0; i < slots_.size() && i < values.size(); ++i) {
-        if (slots_[i].wire != Wire::TEXT || values[i].IsNull() || values[i].type().id() != LogicalTypeId::VARCHAR) {
-            continue;
-        }
-        const auto &text = StringValue::Get(values[i]);
-        size_t size = text.size();
-        while (size > static_cast<size_t>(slots_[i].sqllen) && text[size - 1] == ' ') --size;
-        if (size < text.size()) values[i] = Value(text.substr(0, size));
-    }
-}
-
 void FirebirdParamEncoder::Encode(const vector<Value> &values) {
     if (values.size() != slots_.size()) {
         throw InvalidInputException("expected %llu parameter value(s), got %llu",

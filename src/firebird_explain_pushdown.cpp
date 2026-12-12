@@ -435,7 +435,7 @@ static void WalkPlan(LogicalOperator &op,
             }
             r.not_pushed_reasons = result.residual_filter_reasons;
             for (const auto &reason : bd.gated_complex_reasons) {
-                r.residual_filters.push_back("complex_filter[none_gated]");
+                r.residual_filters.push_back(ComplexFilterPlaceholder(reason));
                 r.not_pushed_reasons.push_back(reason);
             }
             // Cardinality invariant: residual_filters and not_pushed_reasons

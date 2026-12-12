@@ -10,7 +10,8 @@ namespace duckdb {
 // Whether Firebird takes `value` as the parameter of a comparison with the
 // column: false for a date Firebird can't hold and for text longer than the
 // column, which fail the whole statement. When only spaces at the end don't
-// fit, all of them but one are cut from `value`.
+// fit, they are cut from `value` if the collation is PAD SPACE; otherwise
+// the text equals no row, and the answer is false.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value);
 
 // Firebird 3 and 4 take at most this many values in one IN list.

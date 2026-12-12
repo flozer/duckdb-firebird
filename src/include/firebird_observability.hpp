@@ -70,7 +70,7 @@ struct FirebirdQueryTelemetry {
     // mirror the ROWS clause actually emitted to Firebird; invalid
     // (optional_idx default) means no paging was pushed and the column
     // surfaces as SQL NULL. not_pushed_reasons carries one coarse reason
-    // per residual filter (NONE_CHARSET / UNSUPPORTED_OP /
+    // per residual filter (NONE_CHARSET / UNSUPPORTED_OP / TEXT_IN_BYTEWISE /
     // ROWID_OR_INVALID_COLUMN / UNSUPPORTED_PROJECTION_MAPPING), parallel
     // to residual_filters.
     optional_idx limit_pushed;
@@ -219,6 +219,12 @@ int64_t FirebirdQueryLogSize(ClientContext &ctx);
 // guard the user asked for.
 void HandleUnpushedFilters(ClientContext &ctx,
                            const std::vector<std::string> &reasons);
+
+// The residual_filters entry of a complex filter the scan left to DuckDB,
+// for its reason in not_pushed_reasons.
+inline std::string ComplexFilterPlaceholder(const std::string &reason) {
+    return reason == "TEXT_IN_BYTEWISE" ? "complex_filter[text_in]" : "complex_filter[none_gated]";
+}
 
 // Redact a single bind value for surface in observability output.
 //
