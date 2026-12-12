@@ -238,6 +238,9 @@ bool ReconcileViewColumnTypes(FirebirdConnection &conn,
                 FirebirdColumnDesc reconciled = live_cols[i];
                 reconciled.character_set_id = column_descs[i].character_set_id;
                 reconciled.char_length = column_descs[i].char_length;
+                reconciled.pad_space = column_descs[i].pad_space;
+                reconciled.charset_name = column_descs[i].charset_name;
+                reconciled.collation_name = column_descs[i].collation_name;
                 column_descs[i] = reconciled;
                 column_types[i] = FirebirdToDuckDBType(reconciled,
                                                        numeric_widen_int64);

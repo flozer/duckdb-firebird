@@ -380,6 +380,8 @@ static void WalkPlan(LogicalOperator &op,
             // exercises this value. If that ever changes, a display-only
             // RDB$DB_KEY default is strictly safer than relying solely on a
             // release-compiled-out D_ASSERT to catch the gap.
+            size_t extra_params = 0;
+            for (auto &ep : bd.extra_predicates) extra_params += ep.params.size();
             auto result = FirebirdQueryBuilder::Build(
                 bd.table_name,
                 bd.column_names,
@@ -395,7 +397,8 @@ static void WalkPlan(LogicalOperator &op,
                 &bd.column_descs,
                 bd.none_encoding,
                 real_offset,
-                /*pagination_order_by=*/"RDB$DB_KEY");
+                /*pagination_order_by=*/"RDB$DB_KEY",
+                extra_params);
 
             ExplainRow r;
             r.scan_ordinal = next_ordinal++;
@@ -432,7 +435,7 @@ static void WalkPlan(LogicalOperator &op,
             }
             r.not_pushed_reasons = result.residual_filter_reasons;
             for (const auto &reason : bd.gated_complex_reasons) {
-                r.residual_filters.push_back("complex_filter[none_gated]");
+                r.residual_filters.push_back(ComplexFilterPlaceholder(reason));
                 r.not_pushed_reasons.push_back(reason);
             }
             // Cardinality invariant: residual_filters and not_pushed_reasons

@@ -256,6 +256,7 @@ bool DatabaseCharsetIsNone(FirebirdConnection &conn) {
 static std::pair<FirebirdColumnDesc, LogicalType> MapFirebirdColumn(
     std::string name, int16_t field_type, int16_t sub_type, int16_t scale,
     int16_t length, int16_t charset_id, int16_t null_flag, int16_t char_length,
+    bool pad_space, std::string collation_name, std::string charset_name,
     NoneEncoding none_encoding, bool numeric_widen_int64) {
     FirebirdColumnDesc desc;
     desc.name             = std::move(name);
@@ -265,6 +266,9 @@ static std::pair<FirebirdColumnDesc, LogicalType> MapFirebirdColumn(
     desc.sqllen           = length;
     desc.character_set_id = charset_id;
     desc.char_length      = char_length;
+    desc.pad_space        = pad_space;
+    desc.collation_name   = std::move(collation_name);
+    desc.charset_name     = std::move(charset_name);
     // RDB$NULL_FLAG: 1 means NOT NULL; absent / 0 means nullable.
     desc.nullable         = (null_flag != 1);
 
@@ -343,9 +347,15 @@ void LoadTableSchema(FirebirdConnection &conn,
         "       COALESCE(f.RDB$FIELD_LENGTH, 0), "
         "       COALESCE(f.RDB$CHARACTER_SET_ID, -1), "
         "       COALESCE(rf.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0), "
-        "       COALESCE(f.RDB$CHARACTER_LENGTH, f.RDB$FIELD_LENGTH, 0) "
+        "       COALESCE(f.RDB$CHARACTER_LENGTH, f.RDB$FIELD_LENGTH, 0), "
+        "       BIN_AND(c.RDB$COLLATION_ATTRIBUTES, 1), "
+        "       TRIM(c.RDB$COLLATION_NAME), "
+        "       TRIM(cs.RDB$CHARACTER_SET_NAME) "
         "  FROM RDB$RELATION_FIELDS rf "
         "  JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE "
+        "  LEFT JOIN RDB$COLLATIONS c ON c.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
+        "        AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0) "
+        "  LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
         " WHERE rf.RDB$RELATION_NAME = " + SqlLiteral(upper) + " "
         " ORDER BY rf.RDB$FIELD_POSITION";
 
@@ -354,7 +364,10 @@ void LoadTableSchema(FirebirdConnection &conn,
         auto mapped = MapFirebirdColumn(
             cursor->GetText(0), cursor->GetShort(1), cursor->GetShort(2),
             cursor->GetShort(3), cursor->GetShort(4), cursor->GetShort(5),
-            cursor->GetShort(6), cursor->GetShort(7), none_encoding, numeric_widen_int64);
+            cursor->GetShort(6), cursor->GetShort(7),
+            !cursor->IsNull(8) && cursor->GetShort(8) == 1,
+            cursor->IsNull(9) ? std::string() : cursor->GetText(9),
+            cursor->IsNull(10) ? std::string() : cursor->GetText(10), none_encoding, numeric_widen_int64);
         out_names.push_back(mapped.first.name);
         out_types.push_back(mapped.second);
         out_descs.push_back(std::move(mapped.first));
@@ -388,10 +401,16 @@ duckdb::vector<FirebirdTableSchema> LoadAllTableSchemas(
         "       COALESCE(f.RDB$CHARACTER_SET_ID, -1), "
         "       COALESCE(rf.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0), "
         "       COALESCE(f.RDB$CHARACTER_LENGTH, f.RDB$FIELD_LENGTH, 0), "
-        "       r.RDB$VIEW_BLR IS NOT NULL "
+        "       r.RDB$VIEW_BLR IS NOT NULL, "
+        "       BIN_AND(c.RDB$COLLATION_ATTRIBUTES, 1), "
+        "       TRIM(c.RDB$COLLATION_NAME), "
+        "       TRIM(cs.RDB$CHARACTER_SET_NAME) "
         "  FROM RDB$RELATION_FIELDS rf "
         "  JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE "
         "  JOIN RDB$RELATIONS r ON r.RDB$RELATION_NAME = rf.RDB$RELATION_NAME "
+        "  LEFT JOIN RDB$COLLATIONS c ON c.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
+        "        AND c.RDB$COLLATION_ID = COALESCE(rf.RDB$COLLATION_ID, f.RDB$COLLATION_ID, 0) "
+        "  LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID "
         " WHERE r.RDB$SYSTEM_FLAG = 0 "
         "   AND (r.RDB$RELATION_TYPE IS NULL OR r.RDB$RELATION_TYPE <> 3) "
         " ORDER BY rf.RDB$RELATION_NAME, rf.RDB$FIELD_POSITION";
@@ -406,7 +425,10 @@ duckdb::vector<FirebirdTableSchema> LoadAllTableSchemas(
         auto mapped = MapFirebirdColumn(
             cursor->GetText(1), cursor->GetShort(2), cursor->GetShort(3),
             cursor->GetShort(4), cursor->GetShort(5), cursor->GetShort(6),
-            cursor->GetShort(7), cursor->GetShort(8), none_encoding, numeric_widen_int64);
+            cursor->GetShort(7), cursor->GetShort(8),
+            !cursor->IsNull(10) && cursor->GetShort(10) == 1,
+            cursor->IsNull(11) ? std::string() : cursor->GetText(11),
+            cursor->IsNull(12) ? std::string() : cursor->GetText(12), none_encoding, numeric_widen_int64);
         if (!current || current->table_name != rel) {
             FirebirdTableSchema ts;
             ts.table_name = rel;
@@ -1286,7 +1308,8 @@ static bool OpenNextPartitionCursor(ClientContext &ctx,
         &bind.column_descs,
         bind.none_encoding,
         offset_to_push,
-        pagination_order_by);
+        pagination_order_by,
+        extra_params.size());
 
     // Every partition gets the same filters, so one executor per worker.
     if (!local.scan_filter_executor) {
@@ -1366,7 +1389,7 @@ static bool OpenNextPartitionCursor(ClientContext &ctx,
         // each with a matching residual_filters placeholder so the two
         // lists stay equal length and the gate is visible.
         for (const auto &reason : bind.gated_complex_reasons) {
-            rec.residual_filters.push_back("complex_filter[none_gated]");
+            rec.residual_filters.push_back(ComplexFilterPlaceholder(reason));
             rec.not_pushed_reasons.push_back(reason);
         }
         // Use limit_to_push/offset_to_push, not bind.limit_override/
@@ -2457,7 +2480,8 @@ static bool TryExtractEquality(Expression &expr, idx_t &out_col,
 // children[1..] are the constants. Only non-NULL VARCHAR constants
 // participate; anything else stays with DuckDB.
 static bool TryExtractInList(Expression &expr, idx_t &out_col,
-                             duckdb::vector<std::string> &out_values) {
+                             duckdb::vector<std::string> &out_values,
+                             bool skip_nulls = false) {
     if (expr.GetExpressionClass() != ExpressionClass::BOUND_OPERATOR) {
         return false;
     }
@@ -2475,7 +2499,10 @@ static bool TryExtractInList(Expression &expr, idx_t &out_col,
             return false;
         }
         const auto &v = child.Cast<BoundConstantExpression>().GetValue();
-        if (v.IsNull()) return false;
+        if (v.IsNull()) {
+            if (!skip_nulls) return false;
+            continue;
+        }
         if (v.type().id() != LogicalTypeId::VARCHAR) return false;
         out_values.push_back(v.GetValue<std::string>());
     }
@@ -2493,7 +2520,10 @@ static bool TryExtractInList(Expression &expr, idx_t &out_col,
             return false;
         }
         const auto &v = child.Cast<BoundConstantExpression>().value;
-        if (v.IsNull()) return false;
+        if (v.IsNull()) {
+            if (!skip_nulls) return false;
+            continue;
+        }
         if (v.type().id() != LogicalTypeId::VARCHAR) return false;
         out_values.push_back(v.GetValue<std::string>());
     }
@@ -2501,6 +2531,73 @@ static bool TryExtractInList(Expression &expr, idx_t &out_col,
                   .binding.column_index;
 #endif
     return true;
+}
+
+// Detects `col IN ('a', 'b', ...)` and the same condition written as
+// `col = 'a' OR col = 'b' ...`. A NULL in the list is skipped: in a WHERE,
+// `col = NULL` never keeps a row.
+static bool TryExtractTextList(Expression &expr, idx_t &out_col,
+                               duckdb::vector<std::string> &out_values) {
+    if (TryExtractInList(expr, out_col, out_values, true)) return !out_values.empty();
+    if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION ||
+        expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+        return false;
+    }
+#ifdef FIREBIRD_DUCKDB_V2
+    const auto &children = expr.Cast<BoundConjunctionExpression>().GetChildren();
+#else
+    const auto &children = expr.Cast<BoundConjunctionExpression>().children;
+#endif
+    out_values.clear();
+    for (auto &child : children) {
+        if (child->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+#ifdef FIREBIRD_DUCKDB_V2
+            const auto &v = child->Cast<BoundConstantExpression>().GetValue();
+#else
+            const auto &v = child->Cast<BoundConstantExpression>().value;
+#endif
+            if (!v.IsNull()) return false;
+            continue;
+        }
+        idx_t col = 0;
+        std::string value;
+        duckdb::vector<std::string> values;
+        if (TryExtractEquality(*child, col, value)) {
+            values.push_back(std::move(value));
+        } else if (!TryExtractTextList(*child, col, values)) {
+            return false;
+        }
+        if (!out_values.empty() && col != out_col) return false;
+        out_col = col;
+        for (auto &v : values) out_values.push_back(std::move(v));
+    }
+    return !out_values.empty();
+}
+
+// How a text column's charset takes a value.
+enum class CharsetFit {
+    TAKES,
+    LACKS_CHARACTER,  // no row holds it, and Firebird refuses it
+    UNKNOWN,          // we have no table for this charset
+};
+
+static CharsetFit FitCharset(int16_t charset_id, const std::string &value) {
+    std::string bytes;
+    switch (charset_id) {
+    case 0: case 1: case 2: case 3: case 4:  // NONE, OCTETS, ASCII, UNICODE_FSS, UTF8
+        return CharsetFit::TAKES;
+    case 21:
+        return TryEncodeNoneLiteral(value, NoneEncoding::ISO_8859_1, bytes) ? CharsetFit::TAKES
+                                                                            : CharsetFit::LACKS_CHARACTER;
+    case 53:
+        return TryEncodeNoneLiteral(value, NoneEncoding::WIN1252, bytes) ? CharsetFit::TAKES
+                                                                         : CharsetFit::LACKS_CHARACTER;
+    default:
+        for (const char c : value) {
+            if (static_cast<unsigned char>(c) >= 0x80) return CharsetFit::UNKNOWN;
+        }
+        return CharsetFit::TAKES;
+    }
 }
 
 static void FirebirdScanPushdownComplexFilter(
@@ -2560,6 +2657,27 @@ static void FirebirdScanPushdownComplexFilter(
         return QuoteIdent(bind.column_names[src_col_idx]);
     };
 
+    // An IN list is taken over only when the statement has room for it and the
+    // NOT IN lists. DuckDB can call this twice for one scan (the second time
+    // with the filters above a CTE), so some may be pushed already.
+    size_t not_in_params = 0;
+    for (const auto &ep : bind.extra_predicates) {
+        if (ep.param_bytes == 0) not_in_params += ep.params.size();
+    }
+    for (auto &filter : filters) {
+        idx_t projected_col = 0;
+        duckdb::vector<Value> values;
+        idx_t src = 0;
+        if (!TryExtractNotIn(*filter, projected_col, values) || !resolve_src_col(projected_col, src) ||
+            is_none_text_gated(src)) {
+            continue;
+        }
+        // See below: a long list of numbers is left to DuckDB.
+        if (values[0].type().id() == LogicalTypeId::VARCHAR || not_in_params + values.size() <= FIREBIRD_MAX_PARAMS) {
+            not_in_params += values.size();
+        }
+    }
+
     auto it = filters.begin();
     while (it != filters.end()) {
         // --- LIKE 'prefix%' ----------------------------------------------
@@ -2586,6 +2704,77 @@ static void FirebirdScanPushdownComplexFilter(
                 bind.extra_predicates.push_back(std::move(ep));
                 it = filters.erase(it);
                 continue;
+            }
+        }
+
+        // --- text_col IN ('a', 'b', ...) -----------------------------------
+        // The planner would offer this list to the scan as an optional filter
+        // and check it again itself, byte by byte. That drops the rows only
+        // Firebird finds equal: a case-insensitive collation, trailing
+        // spaces. `=` and NOT IN follow the column's collation, so IN does
+        // too: Firebird alone decides.
+        {
+            idx_t projected_col = 0;
+            idx_t src = 0;
+            duckdb::vector<std::string> values;
+            if (TryExtractTextList(**it, projected_col, values) &&
+                resolve_src_col(projected_col, src) &&
+                src < bind.column_descs.size() && !is_none_text_gated(src)) {
+                const auto &desc = bind.column_descs[src];
+                // A statement takes 32767 parameters, and Firebird 3 failed with
+                // 12 MB of them. These limits stay well below that. They are for
+                // all lists the scan takes over; the others are left to DuckDB.
+                static constexpr size_t kMaxValues = 15000;
+                static constexpr size_t kMaxBytes = 4000000;
+                const size_t value_bytes = 4 * static_cast<size_t>(desc.char_length > 0 ? desc.char_length : desc.sqllen);
+                size_t total_values = values.size();
+                size_t total_bytes = values.size() * value_bytes;
+                for (const auto &other : bind.extra_predicates) {
+                    if (other.param_bytes == 0) continue;  // not an IN list
+                    total_values += other.params.size();
+                    total_bytes += other.param_bytes;
+                }
+                if ((desc.sqltype == SQL_TEXT || desc.sqltype == SQL_VARYING) &&
+                    total_values <= kMaxValues && total_bytes <= kMaxBytes &&
+                    total_values + not_in_params <= FIREBIRD_MAX_PARAMS) {
+                    FirebirdBindData::ExtraPredicate ep;
+                    bool push = true;
+                    for (auto &value : values) {
+                        const auto fit = FitCharset(desc.character_set_id, value);
+                        if (fit == CharsetFit::UNKNOWN) {
+                            push = false;
+                            break;
+                        }
+                        // Values the column can't hold equal no row. (A
+                        // UNICODE_FSS column can hold more than its length.)
+                        Value param(value);
+                        if (fit == CharsetFit::LACKS_CHARACTER) continue;
+                        if (!FirebirdColumnTakes(&desc, param)) {
+                            if (desc.character_set_id != 3) continue;
+                            push = false;
+                            break;
+                        }
+                        if (ep.params.size() % FIREBIRD_VALUES_PER_IN == 0) {
+                            if (!ep.params.empty()) ep.sql += ") OR ";
+                            ep.sql += col_expr(src) + " IN (?";
+                        } else {
+                            ep.sql += ", ?";
+                        }
+                        ep.params.push_back(std::move(param));
+                    }
+                    if (push) {
+                        ep.sql += ep.params.empty() ? "1=0" : ")";
+                        ep.param_bytes = ep.params.size() * value_bytes;
+                        bind.extra_predicates.push_back(std::move(ep));
+                        it = filters.erase(it);
+                        continue;
+                    }
+                }
+                // Left to DuckDB, which compares byte by byte: rows equal only
+                // by the collation or by trailing spaces can be missing.
+                if (desc.sqltype == SQL_TEXT || desc.sqltype == SQL_VARYING) {
+                    bind.gated_complex_reasons.push_back("TEXT_IN_BYTEWISE");
+                }
             }
         }
 
@@ -2670,7 +2859,7 @@ static void FirebirdScanPushdownComplexFilter(
                 if (is_in) {
                     std::string sql = col_expr(src) + " IN (";
                     for (size_t i = 0; i < encoded.size(); ++i) {
-                        if (i) sql += ", ";
+                        if (i) sql += i % FIREBIRD_VALUES_PER_IN ? std::string(", ") : ") OR " + col_expr(src) + " IN (";
                         // Doubles embedded single quotes; the payload is
                         // the re-encoded raw byte string, NOT UTF-8. The
                         // charset introducer keeps the server from
@@ -2702,6 +2891,17 @@ static void FirebirdScanPushdownComplexFilter(
                     ++it;
                     continue;
                 }
+                // A list that doesn't fit in the statement is left to DuckDB,
+                // except text: DuckDB ignores the collation, so failing is
+                // better than rows the list excludes.
+                if (values[0].type().id() != LogicalTypeId::VARCHAR) {
+                    size_t params = values.size();
+                    for (const auto &ep : bind.extra_predicates) params += ep.params.size();
+                    if (params > FIREBIRD_MAX_PARAMS) {
+                        ++it;
+                        continue;
+                    }
+                }
                 // Firebird gets the values the column can hold. If others
                 // are left out, DuckDB still checks the whole list.
                 const FirebirdColumnDesc *desc =
@@ -2709,8 +2909,11 @@ static void FirebirdScanPushdownComplexFilter(
                 FirebirdBindData::ExtraPredicate ep;
                 std::string sql = col_expr(src) + " NOT IN (";
                 for (auto &value : values) {
-                    if (!FirebirdColumnTakes(desc, value)) continue;  // may cut spaces at the end
-                    sql += ep.params.empty() ? "?" : ", ?";
+                    if (!FirebirdColumnTakes(desc, value)) continue;
+                    if (!ep.params.empty()) {
+                        sql += ep.params.size() % FIREBIRD_VALUES_PER_IN ? std::string(", ") : ") AND " + col_expr(src) + " NOT IN (";
+                    }
+                    sql += "?";
                     ep.params.push_back(value);
                 }
                 sql += ")";

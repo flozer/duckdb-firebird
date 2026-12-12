@@ -320,7 +320,43 @@ abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
 - **Texto e comparado byte a byte, sem a collation da coluna.** Isso importa
   para um texto maior que a coluna, quando a coluna tem uma collation como
   `UNICODE_CI`: `<`, `<=`, `>` e `>=` seguem a ordem dos bytes, e `'strasse'`
-  nao encontra `'straße'` em um `VARCHAR(6)`.
+  nao encontra `'straße'` em um `VARCHAR(6)`. Um texto longo demais apenas
+  por causa de espacos no final e enviado ao Firebird sem eles quando a
+  collation e `PAD SPACE`, como todas as collations internas. Com uma collation
+  `NO PAD` ele nao e igual a nenhuma linha; para `<`, `<=`, `>` e `>=` ele vai
+  inteiro ao Firebird, convertido para um `VARCHAR` do seu tamanho no charset e
+  na collation da coluna (exceto acima de 5000 caracteres, ou quando o scan nao
+  conseguiu ler o nome da collation; nesses casos o scan o compara). Um
+  caractere que o charset da coluna nao tem faz a consulta falhar, como num
+  texto que cabe.
+
+Um `OR` que mistura outras condicoes em uma coluna de texto
+(`C = 'a' OR C > 'x'`, `C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem
+byte a byte, e por isso pode perder linhas iguais apenas pela collation.
+`C IN ('a', 'b')` e `C = 'a' OR C = 'b'` nao sao afetados, exceto em:
+
+- listas muito longas: mais de 15000 valores em todas as listas `IN` da
+  consulta, ou menos quando a coluna tem mais de 66 caracteres (3921 valores
+  para um `VARCHAR(255)`) ou quando listas `NOT IN` ocupam a maior parte dos
+  32767 parametros de um comando;
+- valores com caractere nao ASCII, em um charset diferente de UTF8, WIN1252 e
+  ISO8859_1;
+- um valor maior que uma coluna `UNICODE_FSS`;
+- colunas `CHARACTER SET NONE`, sem `none_pushdown` (so para `IN`) ou
+  `none_encoding='strict'`.
+
+Os tres primeiros casos dao essas linhas erradas **sem erro** (no Firebird 3 uma
+lista muito longa pode falhar). Eles aparecem
+como `TEXT_IN_BYTEWISE` em `not_pushed_reasons`, e com
+`SET firebird_unpushed_mode = 'error'` a consulta para com um erro.
+
+Uma lista `NOT IN` de texto sempre vai ao Firebird, em listas de 1500 valores
+(sem os valores que a coluna nao comporta, que o DuckDB confere). Seus valores nao contam para os 15000 acima, e com mais de 32767
+valores a consulta falha com um erro do Firebird.
+
+O DuckDB tambem responde sem linhas, sem consultar o Firebird, a um intervalo
+com os extremos invertidos na ordem dos bytes, como `C BETWEEN 'a' AND 'Z'`. Com
+uma collation como `UNICODE_CI` esse intervalo nao e vazio.
 
 #### Reconciliacao de tipo de coluna em views
 
@@ -1827,7 +1863,7 @@ Saida compartilhada com `firebird_query_log()`:
   quando nenhum.
 - `not_pushed_reasons`: em leituras, uma razao coarse por entrada de
   `residual_filters`, mesma ordem/tamanho. Uma de `NONE_CHARSET`,
-  `UNSUPPORTED_OP`, `ROWID_OR_INVALID_COLUMN`,
+  `UNSUPPORTED_OP`, `TEXT_IN_BYTEWISE`, `ROWID_OR_INVALID_COLUMN`,
   `UNSUPPORTED_PROJECTION_MAPPING`. Numa escrita que pediu lotes
   (`batch_size` > 0) e rodou uma linha por vez, uma entrada
   `batch: <razao>`; vazia nas outras escritas.
@@ -1862,6 +1898,11 @@ coarse, nao um trace de planner:
   na coluna (texto maior que um `VARCHAR(n)`, uma data depois do ano 9999). O
   scan aplica o filtro as linhas lidas. Quando parte do filtro foi empurrada,
   essa parte tambem aparece em `pushed_filters`.
+- `TEXT_IN_BYTEWISE`: uma lista `IN` de texto que o scan nao consegue enviar
+  inteira (valores demais, ou um valor que ele nao consegue enviar para o
+  charset da coluna) e comparada byte a byte, entao faltam as linhas iguais
+  apenas pela collation ou por espacos no final. Aparece como
+  `complex_filter[text_in]` em `residual_filters`.
 - `ROWID_OR_INVALID_COLUMN`: o filtro mira o rowid virtual ou uma coluna
   fora do schema resolvido.
 - `UNSUPPORTED_PROJECTION_MAPPING`: o indice de coluna projetada do filtro
@@ -1874,6 +1915,7 @@ estavel):
 |---|---|---|
 | `NONE_CHARSET` | O filtro mira uma coluna de texto `CHARACTER SET NONE` e nao foi empurrado. Com `none_pushdown=true` isso significa que o literal nao tem byte no encoding alvo (ex. `'€'` em `iso8859_1`) ou a coluna e BLOB de texto NONE; sem a flag, todo filtro de texto em colunas NONE e barrado. | Use `none_encoding='strict'` para dados ja em UTF-8, ou ative `none_pushdown=true` (parametro do `firebird_scan` ou opcao do ATTACH) para empurrar `=` / `IN` sobre CHAR/VARCHAR NONE; ranges, `LIKE` e `NOT IN` permanecem sempre no cliente. Confirme com `firebird_explain_pushdown`. |
 | `UNSUPPORTED_OP` | O operador/forma/tipo de constante do filtro ainda nao tem traducao para SQL Firebird, ou a constante nao cabe na coluna. | Simplifique o predicado ou aceite o filtro do lado DuckDB. |
+| `TEXT_IN_BYTEWISE` | Uma lista `IN` de texto que o scan nao consegue enviar inteira e comparada byte a byte, entao faltam as linhas iguais apenas pela collation ou por espacos no final. | Divida uma lista longa; nos outros casos use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | O filtro mira o rowid virtual ou coluna fora do schema resolvido. | Filtre por colunas reais em vez de `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | A coluna projetada do filtro nao pode ser mapeada de volta para uma coluna de origem. | Confira a lista de colunas / forma da projecao da query. |
 
@@ -2022,7 +2064,7 @@ Entrada rejeitada (levanta erro):
 | `projected_columns` | VARCHAR[] | Colunas selecionadas do Firebird apos projection pruning |
 | `pushed_filters` | VARCHAR[] | Predicados que o scanner empurraria ao Firebird |
 | `residual_filters` | VARCHAR[] | Predicados que o Firebird nao aplica (por completo): o scan ou o DuckDB os aplica as linhas lidas; sempre `len(residual_filters) == len(not_pushed_reasons)` |
-| `not_pushed_reasons` | VARCHAR[] | Uma razao coarse por entrada em `residual_filters`, mesma ordem; valores: `NONE_CHARSET`, `UNSUPPORTED_OP`, `ROWID_OR_INVALID_COLUMN`, `UNSUPPORTED_PROJECTION_MAPPING` |
+| `not_pushed_reasons` | VARCHAR[] | Uma razao coarse por entrada em `residual_filters`, mesma ordem; valores: `NONE_CHARSET`, `UNSUPPORTED_OP`, `TEXT_IN_BYTEWISE`, `ROWID_OR_INVALID_COLUMN`, `UNSUPPORTED_PROJECTION_MAPPING` |
 | `limit_pushed` | BIGINT | Valor do parametro nomeado `row_limit=` se seria empurrado para clausula `ROWS` do Firebird; `NULL` para `LIMIT` SQL (o DuckDB aplica `LIMIT` SQL acima do scan) |
 | `offset_pushed` | BIGINT | Valor do parametro nomeado `row_offset=` se empurrado; `NULL` caso contrario |
 | `rows_clause` | VARCHAR | Clausula `ROWS m TO n` do Firebird que seria emitida, ou `NULL` |
@@ -2040,7 +2082,9 @@ Entrada rejeitada (levanta erro):
 - `len(residual_filters) == len(not_pushed_reasons)` sempre se mantém.
 - Um `NOT IN` em coluna texto `CHARACTER SET NONE` e registrado em
   `residual_filters` como `complex_filter[none_gated]` com a entrada paralela
-  em `not_pushed_reasons` igual a `NONE_CHARSET`.
+  em `not_pushed_reasons` igual a `NONE_CHARSET`. Uma lista `IN` de texto que o
+  scan nao consegue enviar inteira e registrada como `complex_filter[text_in]`,
+  com `TEXT_IN_BYTEWISE`.
 - `limit_pushed` / `offset_pushed` / `rows_clause` sao `NULL` para `LIMIT`
   SQL — apenas os parametros nomeados `row_limit=` / `row_offset=` do scanner
   sao considerados para pushdown.
@@ -2440,7 +2484,8 @@ SET firebird_query_log_size = 0;
 Controla o que acontece quando um scan Firebird mantem filtros no DuckDB
 que **nao foram empurrados** ao Firebird - o mesmo sinal que a telemetria
 mostra em `not_pushed_reasons` (`NONE_CHARSET`, `UNSUPPORTED_OP`,
-`ROWID_OR_INVALID_COLUMN`, `UNSUPPORTED_PROJECTION_MAPPING`).
+`TEXT_IN_BYTEWISE`, `ROWID_OR_INVALID_COLUMN`,
+`UNSUPPORTED_PROJECTION_MAPPING`).
 
 - `silent` (padrao) - comportamento atual: so telemetria, sem custo extra.
 - `warn` - um aviso por scan pelo canal nativo de warnings do DuckDB (o

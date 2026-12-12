@@ -100,6 +100,7 @@ struct FirebirdBindData : public TableFunctionData {
     struct ExtraPredicate {
         std::string sql;
         duckdb::vector<Value> params;
+        size_t param_bytes = 0;  // of an IN list on a text column
     };
     duckdb::vector<ExtraPredicate> extra_predicates;
     // Pushdown explainability (Phase 4 #3). Coarse reasons for complex

@@ -16,10 +16,28 @@
 - A text constant longer than the column (`C = 'abcdef'` on a `VARCHAR(5)`)
   failed the scan. It is now compared by the scan. In an `IN` / `NOT IN`
   list, the values that fit are still pushed. The same goes for dates
-  Firebird can't hold in a `NOT IN` list.
+  Firebird can't hold in a `NOT IN` list. A text longer only by spaces at its
+  end goes to Firebird without them when the column's collation is
+  `PAD SPACE`; with a `NO PAD` collation it equals no row, and `<`, `<=`, `>`,
+  `>=` still compare it by the collation (up to 5000 characters).
 - On DuckDB 2.0.1, some filters that combine `OR`, `AND` and `NOT IN` stopped
   with `INTERNAL Error: Mismatch in input vector sizes`, after which the
   database had to be reopened.
+- **Missing rows**: `IN` on a text column, or `C = 'a' OR C = 'b'`, dropped the
+  rows that equal a value only for Firebird: by a collation that ignores case
+  or accents (`UNICODE_CI`, `WIN_PTBR`), or with trailing spaces. Firebird now
+  decides alone, as it already did for `=` and `NOT IN`. On DuckDB 2.x these
+  lists now reach Firebird instead of reading the whole table. An `OR` that
+  mixes other conditions is not covered: see "Filters the scan applies itself"
+  in the function manual. A list the scan can't send whole (too many values,
+  a value it can't send for the column's charset) is reported as
+  `TEXT_IN_BYTEWISE` in `not_pushed_reasons`, so
+  `firebird_unpushed_mode = 'error'` stops the query.
+- On Firebird 3 and 4, an `IN` or `NOT IN` list of more than 1500 values failed
+  the scan.
+- `IN` lists (on DuckDB 1.5) and `NOT IN` lists with more values than a Firebird
+  statement takes (32767) failed the scan. Text `NOT IN` lists that long still
+  do.
 
 ## [v1.6.0] - 2026-12-07
 

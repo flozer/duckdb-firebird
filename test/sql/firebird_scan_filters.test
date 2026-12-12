@@ -241,7 +241,210 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K NOT IN ('joao           ', 'zed')
 ----
 3
 
+# IN, also written as `a OR b`. DuckDB pushes it as an optional filter and checks
+# it again itself, so the scan has to take it over.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'abcdefghijklmnop') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI = 'joao' OR CI = 'abcdefghijklmnop' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'zed', 'JOAO') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'maria') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI = 'joao' OR CI IN ('maria', 'zed') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('joao', 'zed', NULL) ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI = 'joao' OR CI = NULL ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE P IN ('joao', 'zed') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE P = 'JOAO' OR P = 'abcdefghijklmnop' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE P IN ('joao', 'Ж') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K IN ('joao', 'zed') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K IN ('joao           ', 'zed') ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K = 'joao' OR K = 'abcdefghijklmnop' ORDER BY ID;
+----
+1
+2
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_CI WHERE CI IN ('abcdefghijklmnop', 'bcdefghijklmnopq');
+----
+0
+
+# Firebird 3 and 4 take 1500 values per IN.
+foreach count 1498 1499 1500 2998
+
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(${count}) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ',''joao'')') ORDER BY ID;
+----
+1
+2
+3
+
+# Firebird got the whole list, split by 1500 values.
+query III
+SELECT len(string_split(remote_sql, '?')) - 1 = ${count} + 2,
+       len(string_split(remote_sql, '"CI" IN (')) - 1 = ceil((${count} + 2) / 1500),
+       len(residual_filters)
+FROM firebird_last_query();
+----
+true	true	0
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K NOT IN (''maria'',' || getvariable('long_list') || ',''zed'')') ORDER BY ID;
+----
+1
+2
+
+query III
+SELECT len(string_split(remote_sql, '?')) - 1 = ${count} + 2,
+       len(string_split(remote_sql, '"K" NOT IN (')) - 1 = ceil((${count} + 2) / 1500),
+       len(residual_filters)
+FROM firebird_last_query();
+----
+true	true	0
+
+query I
+SELECT ID FROM query('SELECT ID FROM firebird_scan(''${FIREBIRD_RW_DB}'', ''SCAN_FILTERS_CI'', none_pushdown=true) WHERE N IN (''abc'',' || getvariable('long_list') || ',''zz'')') ORDER BY ID;
+----
+1
+3
+
+endloop
+
+# Two lists that are too long together: the scan takes over only the first one.
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(9000) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM firebird_scan(''${FIREBIRD_RW_DB}'', ''SCAN_FILTERS_CI'') WHERE CI IN (''maria'',' || getvariable('long_list') || ') AND K IN (''maria'',' || getvariable('long_list') || ')');
+----
+3
+
+# The other list is compared byte by byte, by DuckDB or by the scan. The scan
+# says so.
+query II
+SELECT len(string_split(array_to_string(pushed_filters, ' '), '"CI" IN (')) - 1,
+       list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE')
+FROM firebird_last_query();
+----
+7	true
+
+# More values than the scan takes over. DuckDB compares them byte by byte, so
+# 'MARIA' finds no row here, while Firebird finds 'maria'. That gives no error,
+# except with firebird_unpushed_mode = 'error'.
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(16000) t(i));
+
+statement ok
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ')');
+
+query II
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE'), list_contains(residual_filters, 'complex_filter[text_in]')
+FROM firebird_last_query();
+----
+true	true
+
+query II
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE'), list_contains(residual_filters, 'complex_filter[text_in]')
+FROM firebird_explain_pushdown('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ')');
+----
+true	true
+
+statement ok
+SET firebird_unpushed_mode = 'error';
+
+statement error
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ')');
+----
+TEXT_IN_BYTEWISE
+
+statement ok
+SET firebird_unpushed_mode = 'silent';
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (SELECT unnest(range(0, 10000, 2))) ORDER BY ID;
+----
+2
+4
+
+# Numbers, with gaps: DuckDB turns a list without gaps into a range. 33000 of
+# them are more than a statement takes.
+foreach end 8000 66002
+
+statement ok
+SET VARIABLE long_list = (SELECT string_agg(i::VARCHAR, ',') FROM range(2, ${end}, 2) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID IN (' || getvariable('long_list') || ')') ORDER BY ID;
+----
+2
+4
+
+endloop
+
 # A NONE column counts bytes: 'ççç' is 3 characters, but 6 bytes.
+# (Added for coverage.)
 query I
 SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N <> 'ççç' ORDER BY ID;
 ----
@@ -264,7 +467,60 @@ SELECT len(residual_filters) FROM firebird_last_query();
 ----
 0
 
+# No room for a space more than the column holds. (Added for coverage.)
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N = 'abcde  ';
+----
+2
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_encoding='strict') WHERE N IN ('abcde  ', 'zz   ') ORDER BY ID;
+----
+2
+3
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_CI WHERE K = '😀😀😀😀😀😀😀😀😀😀  ';
+----
+0
+
+# An IN list is not taken over when the statement has no room for it and NOT IN.
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(14000) t(i));
+
+statement ok
+SET VARIABLE long_numbers = (SELECT string_agg(i::VARCHAR, ',') FROM range(10, 40010, 2) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K IN (''maria'',' || getvariable('long_list') || ') AND ID NOT IN (' || getvariable('long_numbers') || ')');
+----
+3
+
+# The same, with the NOT IN inside a CTE.
+query I
+SELECT ID FROM query('WITH c AS MATERIALIZED (SELECT * FROM rw.main.SCAN_FILTERS_CI WHERE ID NOT IN (' || getvariable('long_numbers') || ')) SELECT ID FROM c WHERE K IN (''maria'',' || getvariable('long_list') || ')');
+----
+3
+
+# More numbers than a statement takes.
+statement ok
+SET VARIABLE long_numbers = (SELECT string_agg(i::VARCHAR, ',') FROM range(2, 80002, 2) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE ID NOT IN (' || getvariable('long_numbers') || ')') ORDER BY ID;
+----
+1
+3
+
+# That list takes no room, so Firebird still decides the IN.
+query I
+SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'', ''JOAO'') AND ID NOT IN (' || getvariable('long_numbers') || ')') ORDER BY ID;
+----
+1
+3
+
 # The same limit through a view.
+# (Added for coverage, except for the IN query.)
 statement ok
 SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_V AS SELECT ID, CI, K FROM SCAN_FILTERS_CI');
 
@@ -280,11 +536,368 @@ SELECT not_pushed_reasons[1] FROM firebird_last_query();
 ----
 UNSUPPORTED_OP
 
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_V') WHERE CI IN ('joao', 'abcdefghijk') ORDER BY ID;
+----
+1
+2
+
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_V');
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_CI');
+
+# With a NO PAD collation, spaces at the end count.
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_NOPAD FOR UTF8 FROM UNICODE NO PAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NP (
+    ID INTEGER NOT NULL PRIMARY KEY, V VARCHAR(5) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NP VALUES (1, 'abcde'), (2, 'abc'), (3, '😀😀😀😀😀');
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_NP WHERE V = 'abcde  ';
+----
+0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NP WHERE V IN ('abcde  ', 'abc') ORDER BY ID;
+----
+2
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NP WHERE V NOT IN ('abcde  ', 'zed') ORDER BY ID;
+----
+1
+2
+3
+
+# The value fills all 20 bytes of the parameter, and a space more.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NP WHERE V IN ('😀😀😀😀😀 ', 'abc') ORDER BY ID;
+----
+2
+
+# A charset of one byte per character: the parameter has 5 bytes.
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_W_NOPAD FOR WIN1252 FROM WIN1252 NO PAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE DOMAIN SCAN_FILTERS_D_NOPAD VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_W_NOPAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE DOMAIN SCAN_FILTERS_D_PAD VARCHAR(5) CHARACTER SET WIN1252');
+
+# The collation can come from the domain (DN), from the column over a PAD
+# domain (DP), or from the column over a NO PAD domain (DW).
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_WNP (
+    ID INTEGER NOT NULL PRIMARY KEY, W VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_W_NOPAD,
+    DN SCAN_FILTERS_D_NOPAD, DP SCAN_FILTERS_D_PAD COLLATE SCAN_FILTERS_W_NOPAD,
+    DW SCAN_FILTERS_D_NOPAD COLLATE WIN1252)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_WNP VALUES
+    (1, 'abcde', 'abcde', 'abcde', 'abcde'), (2, 'abc', 'abc', 'abc', 'abc'), (3, 'abc  ', 'abc  ', 'abc  ', 'abc  ');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_WNP_V AS SELECT ID, W FROM SCAN_FILTERS_WNP');
+
+statement ok
+CREATE TEMP VIEW scan_filters_wnp_none AS SELECT * FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_WNP', charset='NONE');
+
+foreach source rw.main.SCAN_FILTERS_WNP rw.main.SCAN_FILTERS_WNP_V scan_filters_wnp_none
+
+query I
+SELECT ID FROM ${source} WHERE W IN ('abcde  ', 'abc') ORDER BY ID;
+----
+2
+
+query I
+SELECT ID FROM ${source} WHERE W NOT IN ('abcde  ', 'zz') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT count(*) FROM ${source} WHERE W = 'abcde  ';
+----
+0
+
+query I
+SELECT ID FROM ${source} WHERE W = 'abc  ' ORDER BY ID;
+----
+3
+
+endloop
+
+foreach col DN DP
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_WNP WHERE ${col} IN ('abcde  ', 'abc') ORDER BY ID;
+----
+2
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_WNP WHERE ${col} = 'abcde  ';
+----
+0
+
+endloop
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_WNP WHERE DW IN ('abcde  ', 'abc') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_WNP WHERE DW = 'abcde  ';
+----
+1
+
+statement ok
+DROP VIEW scan_filters_wnp_none;
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_WNP_V');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_WNP');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP DOMAIN SCAN_FILTERS_D_NOPAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP DOMAIN SCAN_FILTERS_D_PAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_W_NOPAD');
+
+# `<`, `<=`, `>` and `>=` still compare such a text by the collation, also
+# where the parameter has no room for a space more (WIN1252).
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_NOPAD_CI FOR UTF8 FROM UNICODE NO PAD CASE INSENSITIVE');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_PXW_NOPAD FOR WIN1252 FROM PXW_INTL NO PAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_PXW_NOPAD_CI FOR WIN1252 FROM PXW_INTL NO PAD CASE INSENSITIVE');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NPR (ID INTEGER NOT NULL PRIMARY KEY,
+    NP VARCHAR(5) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD, NC VARCHAR(5) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD_CI,
+    Q VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_PXW_NOPAD, R VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_PXW_NOPAD_CI)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NPR VALUES (1, 'abcde', 'abcde', 'abcde', 'abcde'), (2, 'ABCDE', 'ABCDE', 'ABCDE', 'ABCDE'),
+    (3, 'abc', 'abc', 'abc', 'abc'), (4, 'abc ', 'abc ', 'abc ', 'abc '), (5, 'abc  ', 'abc  ', 'abc  ', 'abc  '),
+    (6, 'x', 'x', 'x', 'x'), (7, '', '', '', '');
+
+statement ok
+CREATE TEMP VIEW scan_filters_npr_none AS SELECT * FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NPR', charset='NONE');
+
+foreach source rw.main.SCAN_FILTERS_NPR scan_filters_npr_none
+
+foreach col NP NC Q R
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} < 'abc      ';
+----
+3,4,5,7
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} <= 'ABCDE    ';
+----
+1,2,3,4,5,7
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} > 'abc      ';
+----
+1,2,6
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} >= 'ABCDE    ';
+----
+6
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE ${col} < 'ação      ';
+----
+1,2,3,4,5,7
+
+endloop
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE NP < '😀😀😀😀😀  ';
+----
+7
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE NC >= '😀😀😀😀😀  ';
+----
+1,2,3,4,5,6
+
+endloop
+
+# Firebird gets the whole text, in the column's charset and collation.
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_NPR WHERE Q > 'abc      ';
+----
+3
+
+query II
+SELECT contains(pushed_filters[1], '"Q" > CAST(CAST(? AS VARCHAR(9) CHARACTER SET UTF8) AS VARCHAR(9) CHARACTER SET "WIN1252") COLLATE "SCAN_FILTERS_PXW_NOPAD"'),
+       len(residual_filters)
+FROM firebird_last_query();
+----
+true	0
+
+# The same through a view, and BETWEEN (two casts).
+statement ok
+SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_NPR_V AS SELECT ID, Q FROM SCAN_FILTERS_NPR');
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_NPR_V WHERE Q > 'abc      ';
+----
+3
+
+query I
+SELECT contains(pushed_filters[1], 'COLLATE "SCAN_FILTERS_PXW_NOPAD"') FROM firebird_last_query();
+----
+true
+
+foreach source rw.main.SCAN_FILTERS_NPR rw.main.SCAN_FILTERS_NPR_V
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE Q BETWEEN 'abc      ' AND 'x      ';
+----
+1,2,6
+
+query I
+SELECT len(string_split(array_to_string(pushed_filters, ' '), 'COLLATE "SCAN_FILTERS_PXW_NOPAD"')) - 1 FROM firebird_last_query();
+----
+2
+
+endloop
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_NPR_V');
+
+# A character that sorts as two ('ä' as 'ae', 'ß' as 'ss'): a row of 3
+# characters can sort past a text of 4.
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NPX (ID INTEGER NOT NULL PRIMARY KEY,
+    Q VARCHAR(3) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_PXW_NOPAD, U VARCHAR(3) CHARACTER SET UTF8 COLLATE SCAN_FILTERS_NOPAD)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NPX VALUES (1, 'ä  ', 'ä  '), (2, 'ae', 'ae'), (3, 'ß  ', 'ß  '), (4, 'af', 'af');
+
+statement ok
+CREATE TEMP VIEW scan_filters_npx_none AS SELECT ID, U FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NPX', charset='NONE');
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM rw.main.SCAN_FILTERS_NPX WHERE Q > 'ae   ';
+----
+3,4
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM rw.main.SCAN_FILTERS_NPX WHERE Q < 'ss   ';
+----
+1,2,3,4
+
+foreach source rw.main.SCAN_FILTERS_NPX scan_filters_npx_none
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE U > 'ae   ';
+----
+3,4
+
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) FROM ${source} WHERE U < 'ss   ';
+----
+1,2,3,4
+
+endloop
+
+statement ok
+DROP VIEW scan_filters_npx_none;
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NPX');
+
+statement ok
+DROP VIEW scan_filters_npr_none;
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NPR');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_NOPAD_CI');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_PXW_NOPAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_PXW_NOPAD_CI');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NP');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_NOPAD');
+
+# Lists the scan can't send for the column's charset are left to DuckDB, with
+# a reason: a UNICODE_FSS value longer than the column (a row can hold more
+# characters than declared), a character the scan can't check against KOI8R.
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_CS (
+    ID INTEGER NOT NULL PRIMARY KEY, F VARCHAR(3) CHARACTER SET UNICODE_FSS, R VARCHAR(5) CHARACTER SET KOI8R)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_CS VALUES (1, 'abc', 'abc'), (2, 'x', 'Ж');
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE F IN ('abcd', 'x') ORDER BY ID;
+----
+2
+
+query I
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE') FROM firebird_last_query();
+----
+true
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE R IN ('Ж', 'zz') ORDER BY ID;
+----
+2
+
+query I
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE') FROM firebird_last_query();
+----
+true
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_CS');
+
+# A NONE connection: a parameter takes as many bytes as the column.
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS', charset='NONE') WHERE L = 'abcde  ';
+----
+2
+
+# (Added for coverage.)
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS', charset='NONE') WHERE CH = 'abcde  ';
+----
+2
 
 # --- Dates and times Firebird can't hold --------------------------------------
 
@@ -306,6 +919,7 @@ SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE TS > TIMESTAMP '10000-01-01 00:0
 ----
 0
 
+# The next two were added for coverage.
 query I
 SELECT count(*) FROM rw.main.SCAN_FILTERS WHERE D > DATE '10000-01-01';
 ----

@@ -52,7 +52,7 @@ connection.
 | `error_message` | VARCHAR | Empty on success; sanitized exception text on failure |
 | `limit_pushed` | BIGINT | The `ROWS` limit actually pushed to Firebird (`row_limit`), or `NULL` when no limit was pushed. `NULL` (not `0`) so a real limit of `0` is never ambiguous. |
 | `offset_pushed` | BIGINT | The `ROWS m TO n` offset actually pushed (`row_offset`), or `NULL` when none. |
-| `not_pushed_reasons` | VARCHAR[] | Reads: one coarse reason per `residual_filters` entry, same order/length. One of `NONE_CHARSET`, `UNSUPPORTED_OP`, `ROWID_OR_INVALID_COLUMN`, `UNSUPPORTED_PROJECTION_MAPPING`. A write that asked for batches (`batch_size` > 0) and ran one row at a time: one entry, `batch: <reason>`; empty for other writes. |
+| `not_pushed_reasons` | VARCHAR[] | Reads: one coarse reason per `residual_filters` entry, same order/length. One of `NONE_CHARSET`, `UNSUPPORTED_OP`, `TEXT_IN_BYTEWISE`, `ROWID_OR_INVALID_COLUMN`, `UNSUPPORTED_PROJECTION_MAPPING`. A write that asked for batches (`batch_size` > 0) and ran one row at a time: one entry, `batch: <reason>`; empty for other writes. |
 | `bytes_read_estimate` | BIGINT | **ESTIMATE** (G5) of Firebird payload bytes pulled by this query: `rows_read × XSQLDA row width + BLOB segment bytes read`. Definition and exclusions below. |
 | `snapshot_mode` | VARCHAR | How the scan's partitions relate transactionally: `serial` (one partition), `shared` (all partitions read one Firebird snapshot; Firebird 4+), `independent` (each partition used its own read-committed transaction: Firebird 3, or the shared snapshot could not be established), `transaction` (the scan read the snapshot of its DuckDB transaction: ATTACH with the opt-in transaction snapshot, Firebird 4+). See below. |
 | `partition_method` | VARCHAR | How the table was split: `none` (one partition), `pk` (primary-key ranges) or `dbkey` (`RDB$DB_KEY` ranges, `partition_by = 'dbkey'`). |
@@ -116,6 +116,11 @@ The reasons are factual and coarse, not a planner trace:
   column (text longer than a `VARCHAR(n)`, a date past the year 9999). The
   scan applies the filter to the rows it fetched. When part of the filter was
   pushed, that part is in `pushed_filters` too.
+- `TEXT_IN_BYTEWISE` — a text `IN` list the scan can't send whole (too many
+  values, or a value it can't send for the column's charset) is compared byte
+  by byte, so rows equal only by the column's collation or by trailing spaces
+  are missing. It is listed as `complex_filter[text_in]` in
+  `residual_filters`.
 - `ROWID_OR_INVALID_COLUMN` — the filter targets the virtual rowid or a
   column outside the resolved schema.
 - `UNSUPPORTED_PROJECTION_MAPPING` — the filter's projected column index
@@ -129,6 +134,7 @@ The codes above are a stable API. Each maps to one factual remedy:
 |---|---|---|
 | `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed: either the flag is off (all text filters gated), the column is a NONE text BLOB, or — with `none_pushdown=true` — a literal has no byte in the target encoding. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (`firebird_scan` parameter / ATTACH option) to push `=` / IN over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` always stay client-side. Confirm with `firebird_explain_pushdown` / `firebird_last_query()`. |
 | `UNSUPPORTED_OP` | The filter operator, shape, or constant type has no Firebird SQL translation yet, or the constant does not fit the column. | Simplify the predicate or accept DuckDB-side filtering for that term. |
+| `TEXT_IN_BYTEWISE` | A text `IN` list the scan can't send whole is compared byte by byte, so rows equal only by the column's collation or by trailing spaces are missing. | Split a long list; otherwise use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | The filter targets the virtual `rowid` or a column outside the resolved schema. | Filter on real columns instead of `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | The filter's projected column index could not be mapped back to a source column. | Check the query's column list / projection shape. |
 
