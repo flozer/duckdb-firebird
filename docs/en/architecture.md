@@ -90,6 +90,47 @@ itself, and the scan can ignore them.
 | `DYNAMIC_FILTER`             | ⛔ ignored (DuckDB enforces it)      |
 | Anything else, and a constant the column can't hold | ⛔ residual (the scan applies it) |
 
+An `IN` list on a text column (also written as `col = 'a' OR col = 'b'`) is
+taken over before it becomes a `TableFilter`, as `NOT IN` is. DuckDB would push
+it as an optional filter and compare the rows again byte by byte, which drops
+those that match only by the column's collation or ignoring trailing spaces.
+Some filters are still left to DuckDB, and can drop such rows:
+
+- lists of more than 15000 values, all `IN` lists of the query together (fewer
+  when a column is longer than 66 characters, or when `NOT IN` lists take most
+  of the 32767 parameters of a statement);
+- a list with a non-ASCII value, on a charset other than UTF8, WIN1252 and
+  ISO8859_1;
+- a list on a `CHARACTER SET NONE` column, without `none_pushdown` (`IN` only) or
+  `none_encoding='strict'`;
+- a list on a text `BLOB` column, or with a value longer than a `UNICODE_FSS`
+  column;
+- an `OR` that mixes other conditions, such as `col = 'a' OR col > 'b'`.
+
+A list that is too long, has such a non-ASCII value or such a `UNICODE_FSS`
+value gives no error by itself: it adds `TEXT_IN_BYTEWISE` to
+`not_pushed_reasons`, which `firebird_unpushed_mode = 'error'` turns into one.
+A text `NOT IN` list goes to Firebird (without the values the column can't
+hold), in lists of 1500 values, except on a `CHARACTER SET NONE` column without
+`none_encoding='strict'`; past 32767 values the statement fails. A value with
+only spaces past the column's length is sent without them when the collation is
+`PAD SPACE` (`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions),
+and equals no row otherwise. A range with a text longer than the column (by
+spaces on a `NO PAD` collation, or by anything else) sends the whole text,
+which the parameter has no room for, as `CAST(<column> AS VARCHAR(n) CHARACTER
+SET <column's>) COLLATE <column's> < CAST(CAST(? AS VARCHAR(m) CHARACTER SET
+UTF8) AS VARCHAR(m) CHARACTER SET <column's>) COLLATE <column's>` (`CHAR(n)`
+for a `CHAR` column). The inner cast takes the UTF-8 the scan sends, also on a
+`charset='NONE'` connection, and the outer one makes Firebird compare by the
+column's collation. The column is cast so that Firebird doesn't look the text
+up in an index: the key of a long text can exceed the index's key size (2048
+bytes on an 8 KB page, about 680 CJK characters with `UNICODE_CI`), which fails
+the query. (Cutting the text would not do: with characters that sort as two,
+such as `ä` as `ae`, a row can sort past a longer text.) The names come from
+the catalog with the column descriptions. Without them, past 5000 characters
+(bytes on `UNICODE_FSS`, which counts a 4-byte character as two), and on
+`CHARACTER SET NONE` and `OCTETS` columns, the scan compares the text instead.
+
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,
 TIMESTAMP, BOOLEAN, and NULL.

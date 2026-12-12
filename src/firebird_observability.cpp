@@ -272,6 +272,13 @@ static const char *RemedyForReason(const std::string &reason) {
                "VARCHAR, with the none_pushdown=true opt-in - ranges, LIKE "
                "and NOT IN are always transcoded client-side";
     }
+    if (reason == "TEXT_IN_BYTEWISE") {
+        return "a text IN list the scan can't send whole (too many values, "
+               "or a value the connection can't send for this column) is "
+               "compared by DuckDB byte by byte, so rows equal only by the "
+               "column's collation or by trailing spaces are missing; split "
+               "a long list, otherwise use firebird_query";
+    }
     if (reason == "UNSUPPORTED_OP") {
         return "the filter operator/shape/constant type has no Firebird SQL "
                "translation yet; simplify the predicate or accept "

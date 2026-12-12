@@ -3,6 +3,8 @@
 #include "duckdb.hpp"
 #include "duckdb/function/table_function.hpp"
 
+#include <unordered_set>
+
 #include "firebird_client.hpp"
 
 namespace duckdb {
@@ -100,6 +102,7 @@ struct FirebirdBindData : public TableFunctionData {
     struct ExtraPredicate {
         std::string sql;
         duckdb::vector<Value> params;
+        size_t param_bytes = 0;  // of an IN list on a text column
     };
     duckdb::vector<ExtraPredicate> extra_predicates;
     // Pushdown explainability (Phase 4 #3). Coarse reasons for complex
@@ -111,6 +114,9 @@ struct FirebirdBindData : public TableFunctionData {
     // predicate did not reach Firebird. Surfaced as NONE_CHARSET entries in
     // not_pushed_reasons, with a matching residual_filters placeholder.
     duckdb::vector<std::string> gated_complex_reasons;
+    // reason + filter text of each entry above, to record a filter once, and
+    // the text of each NOT IN pushed in part, to push it once.
+    std::unordered_set<std::string> gated_complex_seen;
     // How to handle Firebird text columns whose CHARACTER SET is NONE
     // (server does NOT transliterate, so the bytes arriving in our
     // buffers can be anything). The default is WIN1252 because the

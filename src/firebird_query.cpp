@@ -104,6 +104,7 @@ static bool SafeLiteralInline(const Value &v, std::string &out) {
 struct FilterColumn {
     std::string sql;
     const FirebirdColumnDesc *desc = nullptr;  // null when unknown
+    size_t max_params = FIREBIRD_MAX_PARAMS;    // of the whole statement, for optional filters
 };
 
 // What a filter became in Firebird SQL.
@@ -111,21 +112,28 @@ struct TranslatedFilter {
     // The predicate to push; empty when there is nothing to push. It never
     // excludes a row the filter keeps.
     std::string sql;
-    // False when `sql` keeps rows the filter excludes (or is empty): the
-    // scan must then apply the filter itself, because DuckDB does not check
-    // a filter again once it has handed it to the scan.
+    // True when the scan has nothing left to apply: `sql` keeps exactly the
+    // filter's rows, or DuckDB checks the filter again itself (an optional
+    // filter, the moving bound of ORDER BY ... LIMIT). False when the scan
+    // must apply the filter: `sql` keeps rows the filter excludes, or is
+    // empty, and DuckDB doesn't check a filter again once it has handed it
+    // to the scan.
     bool exact = false;
 };
 
-bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
+bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length) {
+    if (cast_length) *cast_length = 0;
     if (!FirebirdCanBindValue(value)) return false;
     if (!desc || value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) return true;
 
     idx_t limit;
     bool in_bytes = false;
+    // UNICODE_FSS counts a 4-byte character as two.
+    const bool fss = desc->character_set_id == 3;
+    const bool is_text = desc->sqltype == SQL_TEXT || desc->sqltype == SQL_VARYING;
     if (IsDecfloatType(desc->sqltype)) {
         limit = 64;  // compared as CAST(... AS VARCHAR(64))
-    } else if ((desc->sqltype == SQL_TEXT || desc->sqltype == SQL_VARYING) && desc->char_length > 0) {
+    } else if (is_text && desc->char_length > 0) {
         limit = static_cast<idx_t>(desc->char_length);
         in_bytes = desc->character_set_id == 0 || desc->character_set_id == 1;  // NONE, OCTETS
     } else {
@@ -135,14 +143,35 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value) {
     // Where the text stops fitting: the byte after `limit` characters.
     size_t end = 0;
     for (idx_t units = 0; end < text.size(); ++end) {
-        if (in_bytes || (static_cast<unsigned char>(text[end]) & 0xC0) != 0x80) {
-            if (++units > limit) break;
+        const auto byte = static_cast<unsigned char>(text[end]);
+        if (in_bytes || (byte & 0xC0) != 0x80) {
+            units += fss && byte >= 0xF0 ? 2 : 1;
+            if (units > limit) break;
         }
     }
     if (end == text.size()) return true;
-    // Spaces at the end don't count in a comparison, so Firebird cuts them.
-    if (desc->character_set_id == 1 || text.find_first_not_of(' ', end) != std::string::npos) return false;
-    value = Value(text.substr(0, end));
+    if (desc->character_set_id == 1) return false;
+    // Only spaces don't fit. With a PAD SPACE collation they don't count.
+    const bool only_spaces = text.find_first_not_of(' ', end) == std::string::npos;
+    if (only_spaces && desc->pad_space) {
+        value = Value(text.substr(0, end));
+        return true;
+    }
+    // Otherwise the text equals no row. To sort it, Firebird needs all of it,
+    // which the parameter has no room for: it goes in a cast to the column's
+    // charset and collation, as long as the text. Not past 5000 characters,
+    // well within a VARCHAR. Not on NONE either, which counts bytes.
+    if (!cast_length || !is_text || in_bytes || desc->charset_name.empty() || desc->collation_name.empty()) {
+        return false;
+    }
+    // UNICODE_FSS sizes a VARCHAR in 3-byte units, and a 4-byte character
+    // takes two of them: there the length is the text's bytes.
+    idx_t length = 0;
+    for (const char c : text) {
+        if (fss || (static_cast<unsigned char>(c) & 0xC0) != 0x80) ++length;
+    }
+    if (length > 5000) return false;
+    *cast_length = length;
     return true;
 }
 
@@ -166,8 +195,27 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
     const char *op = ComparisonToSql(type);
     if (!op) return result;
     if (IsBindableType(constant.type())) {
-        if (!FirebirdColumnTakes(column.desc, constant)) return result;
-        result.sql = column.sql + " " + op + " ?";
+        const bool ordering = type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL;
+        idx_t cast_length = 0;
+        if (!FirebirdColumnTakes(column.desc, constant, ordering ? &cast_length : nullptr)) return result;
+        std::string operand = "?";
+        std::string column_sql = column.sql;
+        if (cast_length) {
+            // The parameter arrives as UTF-8, also on a charset='NONE'
+            // connection; Firebird converts it to the column's charset.
+            const auto &desc = *column.desc;
+            const std::string charset = QuoteIdent(desc.charset_name);
+            const std::string collation = QuoteIdent(desc.collation_name);
+            const std::string len = std::to_string(cast_length);
+            operand = "CAST(CAST(? AS VARCHAR(" + len + ") CHARACTER SET UTF8) AS VARCHAR(" + len + ") CHARACTER SET " +
+                      charset + ") COLLATE " + collation;
+            // The column is cast too, so that Firebird doesn't look the text up
+            // in an index: its key could exceed the index's key size, which
+            // fails the query.
+            column_sql = "CAST(" + column.sql + (desc.sqltype == SQL_TEXT ? " AS CHAR(" : " AS VARCHAR(") +
+                         std::to_string(desc.char_length) + ") CHARACTER SET " + charset + ") COLLATE " + collation;
+        }
+        result.sql = column_sql + " " + op + " " + operand;
         result.exact = true;
         params_out.push_back(constant);
         return result;
@@ -182,9 +230,8 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
     return result;
 }
 
-// `column IN (values)`. A value Firebird can't take (text longer than the
-// column, an infinite date) can't be in the column either: the others are
-// pushed, and the scan checks the whole list.
+// `column IN (values)`. A value the column can't hold (longer text, an
+// infinite date) equals no row, so pushing the others is still exact.
 static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Value> &values,
                                     std::vector<Value> &params_out) {
     TranslatedFilter result;
@@ -196,8 +243,8 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
         return result;
     }
     const size_t saved = params_out.size();
-    std::string list;
-    bool exact = true;
+    std::string sql;
+    idx_t count = 0;
     for (Value v : values) {
         std::string item;
         if (IsBindableType(v.type())) {
@@ -208,7 +255,6 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
                     params_out.resize(saved);
                     return TranslatedFilter();
                 }
-                exact = false;
                 continue;
             }
             item = "?";
@@ -217,12 +263,14 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
             params_out.resize(saved);
             return TranslatedFilter();
         }
-        if (!list.empty()) list += ", ";
-        list += item;
+        if (count++ % FIREBIRD_VALUES_PER_IN == 0) {
+            sql += (sql.empty() ? "" : ") OR ") + column.sql + " IN (" + item;
+        } else {
+            sql += ", " + item;
+        }
     }
-    if (list.empty()) return result;
-    result.sql = column.sql + " IN (" + list + ")";
-    result.exact = exact;
+    result.sql = sql.empty() ? "(1=0)" : sql + ")";
+    result.exact = true;
     return result;
 }
 
@@ -471,9 +519,15 @@ static TranslatedFilter TranslateFilter(const FilterColumn &column, const TableF
     case FB_TFT(OPTIONAL_FILTER): {
         // "Optional" means DuckDB will still re-check this filter, so
         // pushing it down is a pure win when we *can*, and there is nothing
-        // left to check when we can't.
+        // left to check when we can't, or when the statement would get too
+        // many parameters.
         auto &c = filter.Cast<LegacyOptionalFilter>();
+        const size_t saved = params_out.size();
         if (c.child_filter) result.sql = TranslateFilter(column, *c.child_filter, params_out).sql;
+        if (params_out.size() > saved && params_out.size() > column.max_params) {
+            params_out.resize(saved);
+            result.sql.clear();
+        }
         result.exact = true;
         return result;
     }
@@ -565,7 +619,8 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
     const std::vector<FirebirdColumnDesc> *column_descs,
     NoneEncoding                     none_encoding,
     optional_idx                     offset,
-    const std::string               &pagination_order_by) {
+    const std::string               &pagination_order_by,
+    size_t                           extra_params) {
 
     Result r;
     std::ostringstream sql;
@@ -666,6 +721,7 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
             // expression must mirror the projection.
             FilterColumn column;
             column.sql = QuoteIdent(all_column_names[source_col]);
+            column.max_params = FIREBIRD_MAX_PARAMS - MinValue(extra_params, FIREBIRD_MAX_PARAMS);
             if (column_descs && source_col < column_descs->size()) {
                 column.desc = &(*column_descs)[source_col];
                 if (IsDecfloatType(column.desc->sqltype)) {
