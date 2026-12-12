@@ -134,7 +134,7 @@ The codes above are a stable API. Each maps to one factual remedy:
 |---|---|---|
 | `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed: either the flag is off (all text filters gated), the column is a NONE text BLOB, or — with `none_pushdown=true` — a literal has no byte in the target encoding. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (`firebird_scan` parameter / ATTACH option) to push `=` / IN over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` always stay client-side. Confirm with `firebird_explain_pushdown` / `firebird_last_query()`. |
 | `UNSUPPORTED_OP` | The filter operator, shape, or constant type has no Firebird SQL translation yet, or the constant does not fit the column. | Simplify the predicate or accept DuckDB-side filtering for that term. |
-| `TEXT_IN_BYTEWISE` | A text `IN` list the scan can't send whole is compared byte by byte, so rows equal only by the column's collation or by trailing spaces are missing. | Split the list, or use `firebird_query`. |
+| `TEXT_IN_BYTEWISE` | A text `IN` list the scan can't send whole is compared byte by byte, so rows equal only by the column's collation or by trailing spaces are missing. | Split a long list; otherwise use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | The filter targets the virtual `rowid` or a column outside the resolved schema. | Filter on real columns instead of `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | The filter's projected column index could not be mapped back to a source column. | Check the query's column list / projection shape. |
 

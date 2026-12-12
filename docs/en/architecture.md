@@ -110,7 +110,8 @@ Some filters are still left to DuckDB, and can drop such rows:
 A list that is too long, has such a non-ASCII value or such a `UNICODE_FSS`
 value gives no error by itself: it adds `TEXT_IN_BYTEWISE` to
 `not_pushed_reasons`, which `firebird_unpushed_mode = 'error'` turns into one.
-A text `NOT IN` list always goes to Firebird whole, in lists of 1500 values;
+A text `NOT IN` list always goes to Firebird (without the values the column
+can't hold), in lists of 1500 values;
 past 32767 values the statement fails. A value with only spaces past the
 column's length is sent without them when the collation is `PAD SPACE`
 (`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions), and equals no

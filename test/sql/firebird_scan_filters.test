@@ -399,10 +399,17 @@ SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(
 statement ok
 SELECT ID FROM query('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ')');
 
-query I
-SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE') FROM firebird_last_query();
+query II
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE'), list_contains(residual_filters, 'complex_filter[text_in]')
+FROM firebird_last_query();
 ----
-true
+true	true
+
+query II
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE'), list_contains(residual_filters, 'complex_filter[text_in]')
+FROM firebird_explain_pushdown('SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE CI IN (''MARIA'',' || getvariable('long_list') || ')');
+----
+true	true
 
 statement ok
 SET firebird_unpushed_mode = 'error';
@@ -580,11 +587,22 @@ statement ok
 SELECT * FROM firebird_execute('rw', 'CREATE COLLATION SCAN_FILTERS_W_NOPAD FOR WIN1252 FROM WIN1252 NO PAD');
 
 statement ok
-SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_WNP (
-    ID INTEGER NOT NULL PRIMARY KEY, W VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_W_NOPAD)');
+SELECT * FROM firebird_execute('rw', 'CREATE DOMAIN SCAN_FILTERS_D_NOPAD VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_W_NOPAD');
 
 statement ok
-INSERT INTO rw.main.SCAN_FILTERS_WNP VALUES (1, 'abcde'), (2, 'abc'), (3, 'abc  ');
+SELECT * FROM firebird_execute('rw', 'CREATE DOMAIN SCAN_FILTERS_D_PAD VARCHAR(5) CHARACTER SET WIN1252');
+
+# The collation can come from the domain (DN), from the column over a PAD
+# domain (DP), or from the column over a NO PAD domain (DW).
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_WNP (
+    ID INTEGER NOT NULL PRIMARY KEY, W VARCHAR(5) CHARACTER SET WIN1252 COLLATE SCAN_FILTERS_W_NOPAD,
+    DN SCAN_FILTERS_D_NOPAD, DP SCAN_FILTERS_D_PAD COLLATE SCAN_FILTERS_W_NOPAD,
+    DW SCAN_FILTERS_D_NOPAD COLLATE WIN1252)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_WNP VALUES
+    (1, 'abcde', 'abcde', 'abcde', 'abcde'), (2, 'abc', 'abc', 'abc', 'abc'), (3, 'abc  ', 'abc  ', 'abc  ', 'abc  ');
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'CREATE VIEW SCAN_FILTERS_WNP_V AS SELECT ID, W FROM SCAN_FILTERS_WNP');
@@ -618,6 +636,32 @@ SELECT ID FROM ${source} WHERE W = 'abc  ' ORDER BY ID;
 
 endloop
 
+foreach col DN DP
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_WNP WHERE ${col} IN ('abcde  ', 'abc') ORDER BY ID;
+----
+2
+
+query I
+SELECT count(*) FROM rw.main.SCAN_FILTERS_WNP WHERE ${col} = 'abcde  ';
+----
+0
+
+endloop
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_WNP WHERE DW IN ('abcde  ', 'abc') ORDER BY ID;
+----
+1
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_WNP WHERE DW = 'abcde  ';
+----
+1
+
 statement ok
 DROP VIEW scan_filters_wnp_none;
 
@@ -626,6 +670,12 @@ SELECT * FROM firebird_execute('rw', 'DROP VIEW SCAN_FILTERS_WNP_V');
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_WNP');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP DOMAIN SCAN_FILTERS_D_NOPAD');
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP DOMAIN SCAN_FILTERS_D_PAD');
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP COLLATION SCAN_FILTERS_W_NOPAD');

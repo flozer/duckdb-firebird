@@ -279,11 +279,13 @@ rows that are equal only by the collation. `C IN ('a', 'b')` and
 - `CHARACTER SET NONE` columns, without `none_pushdown` (for `IN` only) or
   `none_encoding='strict'`.
 
-The first three give such wrong rows **without an error**. They are reported as
-`TEXT_IN_BYTEWISE` in `not_pushed_reasons`, so
-`SET firebird_unpushed_mode = 'error'` stops the query instead.
+The first three give such wrong rows **without an error** (on Firebird 3 a very
+long list can fail instead). They are reported as `TEXT_IN_BYTEWISE` in
+`not_pushed_reasons`, so `SET firebird_unpushed_mode = 'error'` stops the query
+instead.
 
-A text `NOT IN` list always goes to Firebird whole, in lists of 1500 values. Its
+A text `NOT IN` list always goes to Firebird, in lists of 1500 values (without
+the values the column can't hold, which DuckDB checks). Its
 values don't count toward the 15000 above, and past 32767 values the query
 fails with a Firebird error.
 
@@ -1373,7 +1375,7 @@ Remedy per `not_pushed_reasons` code (the codes are a stable API):
 |---|---|---|
 | `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed. With `none_pushdown=true` this means the literal had no byte in the target encoding (e.g. `'€'` under `iso8859_1`) or the column is a NONE text BLOB; without the flag, every text filter on NONE columns is gated. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (direct `firebird_scan` parameter or ATTACH option) to push `=` / `IN` over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` always stay client-side. Confirm with `firebird_explain_pushdown`. |
 | `UNSUPPORTED_OP` | The filter operator/shape/constant type has no Firebird SQL translation yet, or the constant does not fit the column. | Simplify the predicate or accept DuckDB-side filtering. |
-| `TEXT_IN_BYTEWISE` | A text `IN` list the scan can't send whole (too many values, or a value it can't send for the column's charset) is compared byte by byte, so rows equal only by the column's collation or by trailing spaces are missing. See [Filters the scan applies itself](#filters-the-scan-applies-itself). | Split the list, or use `firebird_query`. |
+| `TEXT_IN_BYTEWISE` | A text `IN` list the scan can't send whole (too many values, or a value it can't send for the column's charset) is compared byte by byte, so rows equal only by the column's collation or by trailing spaces are missing. See [Filters the scan applies itself](#filters-the-scan-applies-itself). | Split a long list; otherwise use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | The filter targets the virtual rowid or a column outside the resolved schema. | Filter on real columns instead of `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | The filter's projected column could not be mapped back to a source column. | Check the query's column list / projection shape. |
 

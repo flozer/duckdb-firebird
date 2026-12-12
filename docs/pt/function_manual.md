@@ -340,12 +340,13 @@ byte a byte, e por isso pode perder linhas iguais apenas pela collation.
 - colunas `CHARACTER SET NONE`, sem `none_pushdown` (so para `IN`) ou
   `none_encoding='strict'`.
 
-Os tres primeiros casos dao essas linhas erradas **sem erro**. Eles aparecem
+Os tres primeiros casos dao essas linhas erradas **sem erro** (no Firebird 3 uma
+lista muito longa pode falhar). Eles aparecem
 como `TEXT_IN_BYTEWISE` em `not_pushed_reasons`, e com
 `SET firebird_unpushed_mode = 'error'` a consulta para com um erro.
 
-Uma lista `NOT IN` de texto sempre vai inteira ao Firebird, em listas de 1500
-valores. Seus valores nao contam para os 15000 acima, e com mais de 32767
+Uma lista `NOT IN` de texto sempre vai ao Firebird, em listas de 1500 valores
+(sem os valores que a coluna nao comporta, que o DuckDB confere). Seus valores nao contam para os 15000 acima, e com mais de 32767
 valores a consulta falha com um erro do Firebird.
 
 O DuckDB tambem responde sem linhas, sem consultar o Firebird, a um intervalo
@@ -1909,7 +1910,7 @@ estavel):
 |---|---|---|
 | `NONE_CHARSET` | O filtro mira uma coluna de texto `CHARACTER SET NONE` e nao foi empurrado. Com `none_pushdown=true` isso significa que o literal nao tem byte no encoding alvo (ex. `'€'` em `iso8859_1`) ou a coluna e BLOB de texto NONE; sem a flag, todo filtro de texto em colunas NONE e barrado. | Use `none_encoding='strict'` para dados ja em UTF-8, ou ative `none_pushdown=true` (parametro do `firebird_scan` ou opcao do ATTACH) para empurrar `=` / `IN` sobre CHAR/VARCHAR NONE; ranges, `LIKE` e `NOT IN` permanecem sempre no cliente. Confirme com `firebird_explain_pushdown`. |
 | `UNSUPPORTED_OP` | O operador/forma/tipo de constante do filtro ainda nao tem traducao para SQL Firebird, ou a constante nao cabe na coluna. | Simplifique o predicado ou aceite o filtro do lado DuckDB. |
-| `TEXT_IN_BYTEWISE` | Uma lista `IN` de texto que o scan nao consegue enviar inteira e comparada byte a byte, entao faltam as linhas iguais apenas pela collation ou por espacos no final. | Divida a lista, ou use `firebird_query`. |
+| `TEXT_IN_BYTEWISE` | Uma lista `IN` de texto que o scan nao consegue enviar inteira e comparada byte a byte, entao faltam as linhas iguais apenas pela collation ou por espacos no final. | Divida uma lista longa; nos outros casos use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | O filtro mira o rowid virtual ou coluna fora do schema resolvido. | Filtre por colunas reais em vez de `rowid`. |
 | `UNSUPPORTED_PROJECTION_MAPPING` | A coluna projetada do filtro nao pode ser mapeada de volta para uma coluna de origem. | Confira a lista de colunas / forma da projecao da query. |
 
