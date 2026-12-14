@@ -24,6 +24,8 @@ SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS BEGIN
     IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_NPR'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_NPR'';
     IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_NPX'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_NPX'';
     IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_CS'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_CS'';
+    IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_NT'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_NT'';
+    IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_NU'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_NU'';
     IF (EXISTS(SELECT 1 FROM RDB$FIELDS WHERE RDB$FIELD_NAME = ''SCAN_FILTERS_D_NOPAD'')) THEN EXECUTE STATEMENT ''DROP DOMAIN SCAN_FILTERS_D_NOPAD'';
     IF (EXISTS(SELECT 1 FROM RDB$FIELDS WHERE RDB$FIELD_NAME = ''SCAN_FILTERS_D_PAD'')) THEN EXECUTE STATEMENT ''DROP DOMAIN SCAN_FILTERS_D_PAD'';
     IF (EXISTS(SELECT 1 FROM RDB$COLLATIONS WHERE RDB$COLLATION_NAME = ''SCAN_FILTERS_NOPAD'')) THEN EXECUTE STATEMENT ''DROP COLLATION SCAN_FILTERS_NOPAD'';
@@ -328,11 +330,11 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K = 'joao                          
 1
 2
 
+# A range bound that ends in a space is compared by the scan, byte by byte: it is
+# also the lower bound DuckDB makes of LIKE 'joao %'.
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS_CI WHERE K >= 'joao           ' ORDER BY ID;
 ----
-1
-2
 3
 
 query I
@@ -539,15 +541,15 @@ TEXT_IN_BYTEWISE
 statement ok
 SET firebird_unpushed_mode = 'silent';
 
-# A NOT IN on a CHARACTER SET NONE column stays in DuckDB, also with
-# none_pushdown, and is reported once.
+# A NOT IN with a non-ASCII value on a CHARACTER SET NONE column stays in
+# DuckDB, also with none_pushdown, and is reported once.
 statement ok
 CREATE TEMP VIEW scan_filters_ci_np AS SELECT * FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_CI', none_pushdown=true);
 
 foreach source rw.main.SCAN_FILTERS_CI scan_filters_ci_np
 
 query I
-SELECT ID FROM ${source} WHERE N NOT IN ('abc', 'zz') ORDER BY ID;
+SELECT ID FROM ${source} WHERE N NOT IN ('abc', 'zz', 'ç') ORDER BY ID;
 ----
 2
 
@@ -1069,6 +1071,433 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CS WHERE R < 'жжжжжж' ORDER BY ID;
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_CS');
+
+# --- CHARACTER SET NONE: ASCII text is compared by Firebird -------------------
+#
+# Firebird compares NONE text by byte order with PAD SPACE: 'ABC ' equals
+# 'ABC'. DuckDB compares byte by byte, so the filter must go to Firebird
+# whenever the text is ASCII (the same bytes in every none_encoding). Text
+# with other characters stays in the scan, which compares the decoded value.
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NT (
+    ID INTEGER NOT NULL PRIMARY KEY, V VARCHAR(8) CHARACTER SET NONE, C CHAR(8) CHARACTER SET NONE)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NT VALUES
+    (1, 'ABC', 'ABC'), (2, 'ABC ', 'ABC '), (3, 'XYZ', 'XYZ'), (5, 'AB', 'AB'),
+    (6, NULL, NULL), (7, 'ABC  ', 'ABC  ');
+
+# Row 4 holds 'São' as Windows-1252 bytes.
+statement ok
+SELECT * FROM firebird_execute('rw', 'INSERT INTO SCAN_FILTERS_NT VALUES (4, _WIN1252 x''53E36F'', _WIN1252 x''53E36F'')');
+
+foreach col V C
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} = 'ABC' ORDER BY ID;
+----
+1
+2
+7
+
+query TI
+SELECT contains(remote_sql, '"${col}" = ?'), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} = 'ABC   ' ORDER BY ID;
+----
+1
+2
+7
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} = 'ABC        ' ORDER BY ID;
+----
+1
+2
+7
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} <> 'ABC' ORDER BY ID;
+----
+3
+4
+5
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} < 'ABC' ORDER BY ID;
+----
+5
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} >= 'ABC' ORDER BY ID;
+----
+1
+2
+3
+4
+7
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} BETWEEN 'AB' AND 'ABC' ORDER BY ID;
+----
+1
+2
+5
+7
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} IN ('ABC', 'XYZ') ORDER BY ID;
+----
+1
+2
+3
+7
+
+query TI
+SELECT contains(remote_sql, '"${col}" IN ('), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} NOT IN ('ABC') ORDER BY ID;
+----
+3
+4
+5
+
+query TI
+SELECT contains(remote_sql, '"${col}" NOT IN ('), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} = 'ABC' OR ${col} = 'XYZ' ORDER BY ID;
+----
+1
+2
+3
+7
+
+query TI
+SELECT contains(remote_sql, '"${col}" IN ('), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+# Text with other characters is compared by the scan, on the decoded value
+# (byte by byte, so these lists have no value that equals a row by trailing spaces).
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} = 'São' ORDER BY ID;
+----
+4
+
+query TT
+SELECT list_contains(not_pushed_reasons, 'NONE_CHARSET'), contains(remote_sql, '"${col}" =') FROM firebird_last_query();
+----
+true	false
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} IN ('São', 'XYZ') ORDER BY ID;
+----
+3
+4
+
+query T
+SELECT list_contains(not_pushed_reasons, 'NONE_CHARSET') FROM firebird_last_query();
+----
+true
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE ${col} NOT IN ('São', 'XYZ') ORDER BY ID;
+----
+1
+2
+5
+7
+
+query T
+SELECT list_contains(not_pushed_reasons, 'NONE_CHARSET') FROM firebird_last_query();
+----
+true
+
+endloop
+
+# A prefix LIKE becomes a range. With PAD SPACE, 'ABC' >= 'ABC ' is true for
+# Firebird, so a bound that ends in a space is compared by the scan, byte by
+# byte; the other bound is pushed.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V LIKE 'ABC %' ORDER BY ID;
+----
+2
+7
+
+query TT
+SELECT contains(remote_sql, '"V" < ?'), contains(remote_sql, '"V" >= ?') FROM firebird_last_query();
+----
+true	false
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V >= 'ABC ' ORDER BY ID;
+----
+2
+3
+4
+7
+
+# The same on a UTF8 column (PAD SPACE).
+statement ok
+SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_NU (ID INTEGER NOT NULL PRIMARY KEY, V VARCHAR(8) CHARACTER SET UTF8)');
+
+statement ok
+INSERT INTO rw.main.SCAN_FILTERS_NU VALUES (1, 'ABC'), (2, 'ABC '), (3, 'ABC  '), (4, 'AB');
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NU WHERE V LIKE 'ABC %' ORDER BY ID;
+----
+2
+3
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NU WHERE V = 'ABC' ORDER BY ID;
+----
+1
+2
+3
+
+# An OR of comparisons: DuckDB would check it again byte by byte, so the scan
+# sends the whole OR to Firebird.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NU WHERE V = 'ABC' OR V > 'X' ORDER BY ID;
+----
+1
+2
+3
+
+query TI
+SELECT contains(remote_sql, '("V" = ?) OR ("V" > ?)'), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NU');
+
+# A bound with a byte below a space: 'ABC' padded with spaces is above it.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V LIKE 'ABC' || chr(31) || '%' ORDER BY ID;
+----
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V = 'ABC' OR V > 'X' ORDER BY ID;
+----
+1
+2
+3
+7
+
+query TI
+SELECT contains(remote_sql, '("V" = ?) OR ("V" > ?)'), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V <> 'ABC' OR V = 'XYZ' ORDER BY ID;
+----
+3
+4
+5
+
+# An OR with a non-ASCII part stays in the scan, reported once.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V = 'São' OR V = 'XYZ' ORDER BY ID;
+----
+3
+4
+
+query I
+SELECT len(list_filter(not_pushed_reasons, lambda r: r = 'NONE_CHARSET')) FROM firebird_last_query();
+----
+1
+
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V = 'ABC' OR V > 'São' ORDER BY ID;
+----
+1
+3
+
+query T
+SELECT list_contains(not_pushed_reasons, 'NONE_CHARSET') FROM firebird_last_query();
+----
+true
+
+# A list left to DuckDB is reported although another filter on the column was
+# pushed.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V >= 'A' AND V IN ('ABC', 'São') ORDER BY ID;
+----
+1
+4
+
+query TT
+SELECT contains(remote_sql, '"V" >= ?'), list_contains(not_pushed_reasons, 'NONE_CHARSET') FROM firebird_last_query();
+----
+true	true
+
+# A range with a text longer than the column goes to Firebird whole.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V >= 'ABCDEFGHIJ' ORDER BY ID;
+----
+3
+4
+
+query T
+SELECT contains(remote_sql, 'CHARACTER SET "NONE") COLLATE "NONE"') FROM firebird_last_query();
+----
+true
+
+# An OR with a bound longer than the column goes whole, long-bound cast
+# included: DuckDB would check it again byte by byte and drop 'ABC '.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V = 'ABC' OR V > 'ZZZZZZZZZ' ORDER BY ID;
+----
+1
+2
+7
+
+query TI
+SELECT contains(remote_sql, 'CHARACTER SET "NONE") COLLATE "NONE"'), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+# A constant NULL arm keeps no row: the OR still goes whole.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V = 'ABC' OR V > 'Z' OR NULL ORDER BY ID;
+----
+1
+2
+7
+
+query TI
+SELECT contains(remote_sql, '("V" = ?) OR ("V" > ?)'), len(residual_filters) FROM firebird_last_query();
+----
+true	0
+
+# An OR left to DuckDB (its bound ends in a space) is reported although another
+# filter on the column was pushed.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V >= 'A' AND (V = 'ABC' OR V > 'X ') ORDER BY ID;
+----
+1
+3
+
+query TT
+SELECT contains(remote_sql, '"V" >= ?'), list_contains(not_pushed_reasons, 'UNSUPPORTED_OP') FROM firebird_last_query();
+----
+true	true
+
+statement ok
+SET firebird_unpushed_mode = 'error';
+
+statement error
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V >= 'A' AND (V = 'ABC' OR V > 'X ') ORDER BY ID;
+----
+firebird_unpushed_mode='error'
+
+statement ok
+SET firebird_unpushed_mode = 'silent';
+
+# A NOT IN of a text longer than the column: no row equals it. Firebird still
+# gets the NOT NULL part.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V NOT IN ('ZZZZZZZZZ') ORDER BY ID;
+----
+1
+2
+3
+4
+5
+7
+
+query T
+SELECT contains(remote_sql, '"V" IS NOT NULL') FROM firebird_last_query();
+----
+true
+
+# A list with a non-ASCII value and a NULL stays in the scan, with a reason.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V IN ('São', 'XYZ', NULL) ORDER BY ID;
+----
+3
+4
+
+query T
+SELECT list_contains(not_pushed_reasons, 'NONE_CHARSET') FROM firebird_last_query();
+----
+true
+
+statement ok
+SET firebird_unpushed_mode = 'error';
+
+statement error
+SELECT ID FROM rw.main.SCAN_FILTERS_NT WHERE V IN ('São', 'XYZ', NULL) ORDER BY ID;
+----
+NONE_CHARSET
+
+statement ok
+SET firebird_unpushed_mode = 'silent';
+
+# With none_pushdown, a long ASCII list the scan sends is not reported as
+# compared byte by byte.
+statement ok
+SET VARIABLE long_list = (SELECT string_agg('''v' || i || '''', ',') FROM range(15000) t(i));
+
+query I
+SELECT ID FROM query('SELECT ID FROM firebird_scan(''${FIREBIRD_RW_DB}'', ''SCAN_FILTERS_NT'', none_pushdown=true) WHERE V IN (''ABC'',' || getvariable('long_list') || ')') ORDER BY ID;
+----
+1
+2
+7
+
+query II
+SELECT list_contains(not_pushed_reasons, 'TEXT_IN_BYTEWISE'), len(residual_filters) FROM firebird_last_query();
+----
+false	0
+
+# A NONE connection takes the same text.
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NT', charset='NONE') WHERE V = 'ABC' ORDER BY ID;
+----
+1
+2
+7
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NT', charset='NONE') WHERE V IN ('ABC', 'XYZ') ORDER BY ID;
+----
+1
+2
+3
+7
+
+# none_pushdown and none_encoding='iso8859_1' give the same rows.
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NT', none_pushdown=true) WHERE V IN ('ABC', 'XYZ') ORDER BY ID;
+----
+1
+2
+3
+7
+
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_RW_DB}', 'SCAN_FILTERS_NT', none_encoding='iso8859_1') WHERE V NOT IN ('ABC') ORDER BY ID;
+----
+3
+4
+5
+
+statement ok
+SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_NT');
 
 # A NONE connection: a parameter takes as many bytes as the column.
 query I

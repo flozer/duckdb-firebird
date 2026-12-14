@@ -327,13 +327,20 @@ abaixo) e aplicado pelo scan as linhas lidas. Dois pontos:
   ao Firebird, convertido para um `VARCHAR` do seu tamanho no charset e na
   collation da coluna; o Firebird entao nao usa um indice nessa comparacao. O
   scan o compara acima de 5000 caracteres (5000 bytes em `UNICODE_FSS`), em
-  colunas `CHARACTER SET NONE` e `OCTETS`, e quando nao conseguiu ler o nome
+  colunas `OCTETS`, e quando nao conseguiu ler o nome
   da collation. Um caractere que o charset da coluna nao tem faz a consulta
   falhar, como num texto que cabe.
 
-Um `OR` que mistura outras condicoes em uma coluna de texto
-(`C = 'a' OR C > 'x'`, `C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem
-byte a byte, e por isso pode perder linhas iguais apenas pela collation.
+Um `OR` de comparacoes em uma coluna de texto (`C = 'a' OR C > 'x'`) vai
+inteiro ao Firebird, como `C IN ('a', 'b')` e `C = 'a' OR C = 'b'`, quando todas
+as partes podem ir; uma parte `NULL` constante e ignorada. Um `OR` que mistura
+outras condicoes (`C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem byte a
+byte, e por isso pode perder linhas iguais apenas pela collation. O mesmo vale
+para um `OR` de comparacoes com uma parte que nao pode ir (um limite que termina
+em espaco ou tem um byte abaixo do espaco em uma coluna `PAD SPACE`, ou uma
+constante nao ASCII em uma coluna `CHARACTER SET NONE`); ele acrescenta
+`UNSUPPORTED_OP` ou `NONE_CHARSET` a `not_pushed_reasons`, tambem quando outro
+filtro da coluna foi enviado, e `firebird_unpushed_mode = 'error'` o impede.
 `C IN ('a', 'b')` e `C = 'a' OR C = 'b'` nao sao afetados, exceto em:
 
 - listas muito longas: mais de 15000 valores em todas as listas `IN` da
@@ -344,19 +351,31 @@ byte a byte, e por isso pode perder linhas iguais apenas pela collation.
   ISO8859_1;
 - um valor maior que uma coluna `UNICODE_FSS`, que conta um emoji como dois
   caracteres;
-- colunas `CHARACTER SET NONE`, sem `none_pushdown` (so para `IN`) ou
-  `none_encoding='strict'`.
+- colunas `CHARACTER SET NONE`, para valores com caractere nao ASCII, sem
+  `none_pushdown` (so para `IN`) ou `none_encoding='strict'`.
 
 Os tres primeiros casos dao essas linhas erradas **sem erro** (no Firebird 3 uma
 lista muito longa pode falhar). Eles aparecem
 como `TEXT_IN_BYTEWISE` em `not_pushed_reasons`, e com
 `SET firebird_unpushed_mode = 'error'` a consulta para com um erro.
 
+**Limites conhecidos.** Um filtro que o proprio DuckDB avalia compara texto
+byte a byte, sem `PAD SPACE` nem a collation da coluna. Isso vale para:
+
+- um `OR` entre colunas diferentes (`C = 'a' OR ID = 4`);
+- um filtro que o DuckDB confere de novo acima de um CTE materializado;
+- um prefixo `LIKE` que o DuckDB reescreve como intervalo, quando os valores
+  gravados tem caracteres de controle abaixo do espaco.
+
+Esses casos nao dao erro nem motivo. Sao iguais aos da v1.6.1.
+
 Uma lista `NOT IN` de texto vai ao Firebird, em listas de 1500 valores (sem
 os valores que a coluna nao comporta, que o DuckDB confere), exceto em uma
-coluna `CHARACTER SET NONE` sem `none_encoding='strict'`, onde o DuckDB a
-compara. Seus valores nao contam para os 15000 acima, e com mais de 32767
-valores a consulta falha com um erro do Firebird.
+coluna `CHARACTER SET NONE` com valor nao ASCII, sem `none_encoding='strict'`,
+onde o DuckDB a compara. Se a coluna nao comporta nenhum dos valores, a lista
+mantem toda linha que nao e NULL: o Firebird recebe `col IS NOT NULL`. Seus
+valores nao contam para os 15000 acima, e com mais de 32767 valores a consulta
+falha com um erro do Firebird.
 
 O DuckDB tambem responde sem linhas, sem consultar o Firebird, a um intervalo
 com os extremos invertidos na ordem dos bytes, como `C BETWEEN 'a' AND 'Z'`. Com
@@ -1917,7 +1936,7 @@ estavel):
 
 | Motivo | Significado | Remedio |
 |---|---|---|
-| `NONE_CHARSET` | O filtro mira uma coluna de texto `CHARACTER SET NONE` e nao foi empurrado. Com `none_pushdown=true` isso significa que o literal nao tem byte no encoding alvo (ex. `'€'` em `iso8859_1`) ou a coluna e BLOB de texto NONE; sem a flag, todo filtro de texto em colunas NONE e barrado. | Use `none_encoding='strict'` para dados ja em UTF-8, ou ative `none_pushdown=true` (parametro do `firebird_scan` ou opcao do ATTACH) para empurrar `=` / `IN` sobre CHAR/VARCHAR NONE; ranges, `LIKE` e `NOT IN` permanecem sempre no cliente. Confirme com `firebird_explain_pushdown`. |
+| `NONE_CHARSET` | O filtro mira uma coluna de texto `CHARACTER SET NONE` e nao foi empurrado. Com `none_pushdown=true` isso significa que o literal nao tem byte no encoding alvo (ex. `'€'` em `iso8859_1`), que o filtro e um `NOT IN` ou um range com constante nao ASCII (nunca empurrados com `none_pushdown`, mesmo codificaveis), ou que a coluna e BLOB de texto NONE; sem a flag, todo filtro de texto com constante nao ASCII em colunas NONE e barrado (constantes ASCII sao empurradas). | Use `none_encoding='strict'` para dados ja em UTF-8, ou ative `none_pushdown=true` (parametro do `firebird_scan` ou opcao do ATTACH) para empurrar `=` / `IN` com constantes nao ASCII sobre CHAR/VARCHAR NONE; ranges, `LIKE` e `NOT IN` com tais constantes permanecem no cliente. Confirme com `firebird_explain_pushdown`. |
 | `UNSUPPORTED_OP` | O operador/forma/tipo de constante do filtro ainda nao tem traducao para SQL Firebird, ou a constante nao cabe na coluna. | Simplifique o predicado ou aceite o filtro do lado DuckDB. |
 | `TEXT_IN_BYTEWISE` | Uma lista `IN` de texto que o scan nao consegue enviar inteira e comparada byte a byte, entao faltam as linhas iguais apenas pela collation ou por espacos no final. | Divida uma lista longa; nos outros casos use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | O filtro mira o rowid virtual ou coluna fora do schema resolvido. | Filtre por colunas reais em vez de `rowid`. |
@@ -2084,7 +2103,7 @@ Entrada rejeitada (levanta erro):
 #### Invariantes
 
 - `len(residual_filters) == len(not_pushed_reasons)` sempre se mantém.
-- Um `NOT IN` em coluna texto `CHARACTER SET NONE` e registrado em
+- Um `NOT IN` com valor nao ASCII em coluna texto `CHARACTER SET NONE` e registrado em
   `residual_filters` como `complex_filter[none_gated]` com a entrada paralela
   em `not_pushed_reasons` igual a `NONE_CHARSET`. Uma lista `IN` de texto que o
   scan nao consegue enviar inteira e registrada como `complex_filter[text_in]`,
@@ -2840,14 +2859,30 @@ Escopo e comportamento:
 
 ### Tratamento de filtros de texto `CHARACTER SET NONE`
 
-Por padrao, filtros de texto que tocam coluna CHAR/VARCHAR (ou BLOB de
-texto) `CHARACTER SET NONE` nao sao empurrados ao Firebird, exceto quando
-`none_encoding='strict'`: literais DuckDB sao UTF-8 enquanto o servidor
-armazena e compara bytes brutos, entao um literal UTF-8 empurrado poderia
-silenciosamente nao encontrar linhas (`'São Paulo'` e `53 E3 6F ...` num
-disco Windows-1252 mas `53 C3 A3 6F ...` em UTF-8). O predicado e aplicado
-pelo DuckDB apos a transcodificacao, entao o resultado fica correto nos
-dois caminhos.
+Um filtro em coluna CHAR/VARCHAR `CHARACTER SET NONE` cujas constantes de
+texto sao todas ASCII vai ao Firebird, com `=`, `<>`, `<`, `<=`, `>`, `>=`,
+`BETWEEN`, `IN`, `NOT IN` e `c = 'a' OR c = 'b'`. Os bytes ASCII sao os
+mesmos em qualquer `none_encoding`, entao o Firebird decide: ele compara
+texto NONE por ordem de bytes com `PAD SPACE`, e um `'ABC '` gravado e igual
+a `'ABC'`. (Antes, o DuckDB comparava byte a byte, e uma linha gravada com
+espaco no fim faltava em `WHERE c = 'ABC'` e sobrava em `c NOT IN ('ABC')`.)
+Isso nao precisa de opcao, exceto para BLOB de texto NONE ou
+`none_encoding='blob'`. Outras formas, como `LIKE '%ABC'`, ficam no DuckDB.
+Um `LIKE 'ABC%'` de prefixo vai como range. Em coluna `PAD SPACE` (tambem
+UTF8), um limite de range que termina em espaco (`C >= 'ABC '`, o limite
+inferior de `LIKE 'ABC %'`) e comparado pelo scan, byte a byte; o outro
+limite continua sendo empurrado. Isso vale tambem para um limite com byte
+abaixo do espaco. Um `OR` de comparacoes em uma coluna de texto
+(`C = 'a' OR C > 'x'`) vai inteiro ao Firebird quando todas as partes podem
+ser empurradas.
+
+Filtros de texto com constante nao ASCII, ou em BLOB de texto NONE, nao sao
+empurrados ao Firebird, exceto quando `none_encoding='strict'`: literais
+DuckDB sao UTF-8 enquanto o servidor armazena e compara bytes brutos, entao
+um literal UTF-8 empurrado poderia silenciosamente nao encontrar linhas
+(`'São Paulo'` e `53 E3 6F ...` num disco Windows-1252 mas `53 C3 A3 6F ...`
+em UTF-8). O predicado e aplicado pelo scan apos a transcodificacao, entao o
+resultado fica correto nos dois caminhos (aparece como `NONE_CHARSET`).
 
 `none_pushdown=true` (parametro nomeado do `firebird_scan` ou opcao do
 ATTACH) habilita o pushdown de **`=` e `IN (constantes)`** sobre colunas
@@ -2869,8 +2904,8 @@ WHERE CITY IN ('São Paulo', 'Resende');
 
 Por que e sem perda:
 
-- O Firebird compara valores `CHARACTER SET NONE` **byte a byte** (semantica
-  binaria, sem collation). Cada literal UTF-8 e re-codificado para os bytes
+- O Firebird compara valores `CHARACTER SET NONE` por ordem de bytes com
+  `PAD SPACE` (sem outra collation). Cada literal UTF-8 e re-codificado para os bytes
   brutos do encoding alvo — identicos aos que um escritor Windows-1252 /
   Latin-1 gravou — entao uma linha casa exatamente quando seu valor
   transcodificado e igual ao literal.

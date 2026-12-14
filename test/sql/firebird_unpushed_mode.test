@@ -42,7 +42,7 @@ SELECT ID, LABEL FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding=
 # must run it normally.
 query I
 SELECT COUNT(*) FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding='win1252')
- WHERE LABEL NOT IN ('foo', 'bar');
+ WHERE LABEL NOT IN ('foo', 'bär');
 ----
 3
 
@@ -53,7 +53,7 @@ SET firebird_unpushed_mode = 'error';
 
 statement error
 SELECT ID FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding='win1252')
- WHERE LABEL NOT IN ('foo', 'bar');
+ WHERE LABEL NOT IN ('foo', 'bär');
 ----
 firebird_unpushed_mode='error'
 
@@ -84,7 +84,7 @@ SET firebird_unpushed_mode = 'warn';
 
 query I
 SELECT COUNT(*) FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding='win1252')
- WHERE LABEL NOT IN ('foo', 'bar');
+ WHERE LABEL NOT IN ('foo', 'bär');
 ----
 3
 
@@ -110,6 +110,6 @@ silent
 
 query I
 SELECT COUNT(*) FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding='win1252')
- WHERE LABEL NOT IN ('foo', 'bar');
+ WHERE LABEL NOT IN ('foo', 'bär');
 ----
 3

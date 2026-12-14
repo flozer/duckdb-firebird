@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Wrong rows on `CHARACTER SET NONE` text columns**: a filter on a NONE
+  `CHAR` / `VARCHAR` column was compared by DuckDB byte by byte, but
+  Firebird compares NONE text by byte order with `PAD SPACE`. A row stored
+  as `'ABC '` was missing from `C = 'ABC'`, `C IN ('ABC', ...)` and
+  `C = 'ABC' OR C = 'X'`, and extra in `C NOT IN ('ABC')`; `C = 'ABC   '`
+  returned no row. A filter whose text constants are all ASCII now goes to
+  Firebird, without `none_pushdown`: `=`, `<>`, `<`, `<=`, `>`, `>=`,
+  `BETWEEN`, `IN`, `NOT IN` and `C = 'a' OR C = 'b'`. A filter with a
+  non-ASCII constant still stays in the scan, as `NONE_CHARSET`.
+- **Wrong rows**: `LIKE 'ABC %'` on a `PAD SPACE` text column (NONE, and also
+  UTF8) returned the row `'ABC'`. DuckDB turns it into a range with the lower
+  bound `'ABC '`, and Firebird counts `'ABC' >= 'ABC '` as true. A range bound
+  that ends in a space is now compared by the scan, byte by byte; the other
+  bound is still pushed. The same goes for a bound with a byte below a space
+  (`LIKE 'ABC' || chr(31) || '%'`).
+- **Missing rows**: an `OR` of comparisons on a text column
+  (`C = 'ABC' OR C > 'X'`) was checked again by DuckDB byte by byte, which
+  dropped rows equal only by `PAD SPACE` or the collation. The scan now sends
+  the whole `OR` to Firebird when every part can be pushed, a long bound
+  included; a constant `NULL` part of the `OR` is skipped. An `OR` that can't
+  go whole is now reported (`UNSUPPORTED_OP`) also when another filter on the
+  column was pushed. A `NOT IN` of values the
+  column can't hold sends `IS NOT NULL`.
+- A non-ASCII `IN` list on a NONE column is now reported as `NONE_CHARSET`
+  also when another filter on the same column was pushed.
+- A range with a text longer than a `CHARACTER SET NONE` column is sent to
+  Firebird whole, as on other charsets, instead of being compared by the scan.
+- `IN` lists with a non-ASCII value and a `NULL` on a NONE column are now
+  reported as `NONE_CHARSET`. With `none_pushdown=true`, a list the scan sends
+  is no longer also reported as `TEXT_IN_BYTEWISE`.
+
 ## [v1.6.1] - 2026-12-12
 
 ### Fixed
