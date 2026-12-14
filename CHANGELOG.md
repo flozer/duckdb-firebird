@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v1.6.2] - 2026-12-14
+
 ### Fixed
 
 - **Wrong rows on `CHARACTER SET NONE` text columns**: a filter on a NONE

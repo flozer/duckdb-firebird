@@ -136,6 +136,11 @@ build anterior. Confira com
 e, se precisar do build novo na hora, use o asset do release (abaixo; sufixo
 `-duckdb2` para o DuckDB v2.0).
 
+A v1.6.2 (release no GitHub) corrige scans que perdiam linhas em colunas
+texto `CHARACTER SET NONE` gravadas com espacos no fim, e filtros `OR` /
+`LIKE 'ABC %'` em texto; veja [release_notes_v1.6.2.md](release_notes_v1.6.2.md).
+Atualize se voce filtra colunas texto NONE.
+
 A v1.6.1 (release no GitHub) corrige scans que devolviam linhas erradas ou
 faltando sem erro; veja
 [release_notes_v1.6.1.md](release_notes_v1.6.1.md). Atualize se voce filtra
