@@ -477,7 +477,15 @@ static TranslatedFilter TranslateFilterExpression(const FilterColumn &column, co
     switch (expr.GetExpressionClass()) {
     case ExpressionClass::BOUND_FUNCTION:
         if (ExpressionFilter::IsRootOptionalExpression(expr)) {
-            result.exact = true;  // nothing to push, nothing to check
+            // Nothing to push, nothing to check: DuckDB checks it again. Still
+            // translate what it wraps, to learn whether a part (a non-ASCII IN
+            // list on a NONE column, a bound that stays local) was left to
+            // DuckDB, which compares text byte by byte. Build() reports it.
+            std::vector<Value> unused;
+            for (auto &child : expr.Cast<BoundFunctionExpression>().GetChildren()) {
+                TranslateFilterExpression(column, *child, unused);
+            }
+            result.exact = true;
             return result;
         }
         if (BoundComparisonExpression::IsComparison(expr)) {
