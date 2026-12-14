@@ -482,9 +482,8 @@ static TranslatedFilter TranslateFilterExpression(const FilterColumn &column, co
             // list on a NONE column, a bound that stays local) was left to
             // DuckDB, which compares text byte by byte. Build() reports it.
             std::vector<Value> unused;
-            for (auto &child : expr.Cast<BoundFunctionExpression>().GetChildren()) {
-                TranslateFilterExpression(column, *child, unused);
-            }
+            auto child = ExpressionFilter::GetOptionalFilterChild(expr);
+            if (child) TranslateFilterExpression(column, *child, unused);
             result.exact = true;
             return result;
         }
