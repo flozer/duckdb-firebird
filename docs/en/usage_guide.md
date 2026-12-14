@@ -986,8 +986,14 @@ WHERE ANOMES IN ('202501', '202502', '202503');
 SELECT remote_sql, pushed_filters FROM firebird_last_query();
 ```
 
-Scope: `=` and `IN` on CHAR/VARCHAR. Ranges, `LIKE` and `NOT IN` stay
-client-side (DuckDB still applies them, correctly).
+Scope: `=` and `IN` with non-ASCII constants on CHAR/VARCHAR. Ranges, `LIKE`
+and `NOT IN` with such constants stay client-side (DuckDB still applies them,
+correctly). Filters whose text constants are all ASCII (`ANOMES IN ('202501')`)
+go to Firebird without this option (`=`, `<>`, `<`, `<=`, `>`, `>=`,
+`BETWEEN`, `IN`, `NOT IN`, `a OR b` on equalities, prefix `LIKE 'ABC%'` as a
+range; `LIKE '%ABC'` stays in DuckDB): ASCII bytes are the
+same in every `none_encoding`, and Firebird compares NONE text by byte order
+with `PAD SPACE`.
 
 ### Fail fast instead of silently full-scanning (`firebird_unpushed_mode`)
 
@@ -996,7 +1002,7 @@ reason and remedy instead of running for hours:
 
 ```sql
 SET firebird_unpushed_mode = 'error';   -- or 'warn' (default 'silent')
-SELECT count(*) FROM erp.main.T WHERE DESCRICAORECEITA NOT IN ('VENDA');
+SELECT count(*) FROM erp.main.T WHERE DESCRICAORECEITA NOT IN ('VENDA', 'LOCAÇÃO');
 -- Invalid Input Error: ... NONE_CHARSET (1): ... use none_pushdown=true ...
 ```
 

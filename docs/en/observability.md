@@ -90,9 +90,12 @@ Firebird issues listed there under "Partitioned scans read one snapshot"
 
 The reasons are factual and coarse, not a planner trace:
 
-- `NONE_CHARSET` — the column is `CHARACTER SET NONE` text and pushdown is
-  gated off so UTF-8 literals can't be miscompared against raw bytes. This
-  is recorded for lifted complex predicates (`NOT IN`, and `LIKE` when it
+- `NONE_CHARSET` — the column is `CHARACTER SET NONE` text and the filter has a
+  non-ASCII constant, so pushdown is gated off: UTF-8 literals can't be
+  miscompared against raw bytes. A filter whose text constants are all ASCII is
+  pushed, and Firebird decides (byte order, `PAD SPACE`). The reason is
+  recorded for simple comparisons and `IN` lists that reach the scan, and for
+  lifted complex predicates (`NOT IN`, and `LIKE` when it
   reaches the complex-filter path) that the scanner would otherwise push;
   the gated complex filter surfaces as a `complex_filter[none_gated]` entry
   in `residual_filters`. With `none_pushdown=true` it additionally records
@@ -100,17 +103,14 @@ The reasons are factual and coarse, not a planner trace:
   byte in the target encoding (e.g. `'€'` under `iso8859_1`), or an `=` / IN
   over a NONE text BLOB (Firebird cannot compare BLOB values at all).
 
-  Known limitation (without the flag): a *simple* comparison (`col = 'x'`,
-  `col > 'x'`) on a `CHARACTER SET NONE` text column is applied by DuckDB
-  above the scan and never offered to the connector as a pushable filter, so
-  it does not appear in `residual_filters` / `not_pushed_reasons` at all. A
-  prefix `LIKE 'x%'` is likewise rewritten by DuckDB into a range comparison
-  upstream and follows the same invisible path. The opt-in fix is
-  `none_pushdown=true`, which pushes `=` / IN over NONE CHAR/VARCHAR
-  columns (re-encoding each literal to the storage bytes); ranges and
-  `LIKE` remain client-side. Note `firebird_explain_pushdown` reports the
-  builder-level view, so it does surface the NONE gate for simple
-  comparisons that the post-run telemetry cannot see.
+  Known limitation: on a NONE text BLOB, or with `none_encoding='blob'`, a
+  *simple* comparison is applied by DuckDB above the scan and never offered to
+  the connector, so it does not appear in `residual_filters` /
+  `not_pushed_reasons`. A prefix `LIKE 'x%'` is rewritten by DuckDB into a
+  range comparison upstream. With `none_pushdown=true`, `=` / IN with a
+  non-ASCII constant over NONE CHAR/VARCHAR columns are pushed (re-encoding
+  each literal to the storage bytes); other filters with such constants
+  remain client-side.
 - `UNSUPPORTED_OP` — the filter shape/operator/constant type is not one the
   builder translates to a Firebird predicate, or a constant does not fit the
   column (text longer than a `VARCHAR(n)`, a date past the year 9999). The
@@ -132,7 +132,7 @@ The codes above are a stable API. Each maps to one factual remedy:
 
 | Reason | Meaning | Remedy |
 |---|---|---|
-| `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed: either the flag is off (all text filters gated), the column is a NONE text BLOB, or — with `none_pushdown=true` — a literal has no byte in the target encoding. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (`firebird_scan` parameter / ATTACH option) to push `=` / IN over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` always stay client-side. Confirm with `firebird_explain_pushdown` / `firebird_last_query()`. |
+| `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed: a constant is not ASCII and the flag is off (ASCII constants go to Firebird: `=`, `<>`, ranges, `BETWEEN`, `IN`, `NOT IN`, an `OR` of comparisons), the column is a NONE text BLOB, or — with `none_pushdown=true` — a `NOT IN` or range has a non-ASCII constant (even an encodable one), or a literal has no byte in the target encoding. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (`firebird_scan` parameter / ATTACH option) to push `=` / IN over NONE CHAR/VARCHAR with non-ASCII text; non-ASCII ranges, `LIKE` and `NOT IN` stay client-side. Confirm with `firebird_explain_pushdown` / `firebird_last_query()`. |
 | `UNSUPPORTED_OP` | The filter operator, shape, or constant type has no Firebird SQL translation yet, or the constant does not fit the column. | Simplify the predicate or accept DuckDB-side filtering for that term. |
 | `TEXT_IN_BYTEWISE` | A text `IN` list the scan can't send whole is compared byte by byte, so rows equal only by the column's collation or by trailing spaces are missing. | Split a long list; otherwise use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | The filter targets the virtual `rowid` or a column outside the resolved schema. | Filter on real columns instead of `rowid`. |
@@ -169,7 +169,7 @@ Example — arm the guard before a long load:
 
 ```sql
 SET firebird_unpushed_mode = 'error';
-COPY (SELECT * FROM fb.main.BIG_TABLE WHERE NAME NOT IN ('X','Y'))
+COPY (SELECT * FROM fb.main.BIG_TABLE WHERE NAME NOT IN ('X','Ý'))
   TO 'load.parquet';
 -- Invalid Input Error: firebird_unpushed_mode='error': this scan kept 1
 -- filter(s) in DuckDB instead of pushing them down to Firebird.
@@ -183,14 +183,14 @@ COPY (SELECT * FROM fb.main.BIG_TABLE WHERE NAME NOT IN ('X','Y'))
 SET firebird_unpushed_mode = 'silent';  -- back to default in-session
 ```
 
-Known limitation (pre-existing, see the `NONE_CHARSET` bullet above):
-simple comparisons (`col = 'x'`) on `CHARACTER SET NONE` text columns are
-applied by DuckDB above the scan and never offered to the connector, so
-they do not surface as residual filters and do not trigger the guard.
-`NOT IN` on such a column is the reliably-captured trigger. With the
-`none_pushdown=true` opt-in, `=` / IN over NONE CHAR/VARCHAR columns are
-pushed instead of remaining invisible; the guard still fires for the
-fallback cases (unencodable literal, NONE text BLOB).
+Known limitation (see the `NONE_CHARSET` bullet above): simple comparisons
+on a NONE text BLOB are applied by DuckDB above the scan and never offered to
+the connector, so they do not surface as residual filters and do not trigger
+the guard. For NONE CHAR/VARCHAR, a filter with a non-ASCII constant is
+reported and trips the guard; with ASCII constants it is pushed. With the
+`none_pushdown=true` opt-in, `=` / IN with non-ASCII constants are pushed too;
+the guard still fires for the fallback cases (unencodable literal, NONE text
+BLOB).
 
 ### Re-encoded literals in telemetry (none_pushdown)
 

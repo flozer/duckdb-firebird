@@ -223,7 +223,7 @@ query T
 SELECT list_contains(not_pushed_reasons, 'NONE_CHARSET')
    AND NOT list_contains(not_pushed_reasons, 'UNSUPPORTED_OP')
   FROM firebird_explain_pushdown(
- 'SELECT ID FROM att_plain.main.TXT WHERE LABEL NOT IN (''foo'', ''bar'')');
+ 'SELECT ID FROM att_plain.main.TXT WHERE LABEL NOT IN (''foo'', ''bär'')');
 ----
 true
 

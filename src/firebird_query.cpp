@@ -105,7 +105,30 @@ struct FilterColumn {
     std::string sql;
     const FirebirdColumnDesc *desc = nullptr;  // null when unknown
     size_t max_params = FIREBIRD_MAX_PARAMS;    // of the whole statement, for optional filters
+    // A NONE column under a decoding none_encoding: only ASCII text is pushed.
+    // `none_refused` tells that a non-ASCII constant was left out.
+    bool ascii_only = false;
+    mutable bool none_refused = false;
+    // A text comparison on a PAD SPACE column that stayed out of the remote SQL.
+    // If it was an optional part, DuckDB checks it again byte by byte.
+    mutable bool text_refused = false;
 };
+
+static bool IsAscii(const std::string &text) {
+    for (const char c : text) {
+        if (static_cast<unsigned char>(c) >= 0x80) return false;
+    }
+    return true;
+}
+
+// True when `value` may not go to Firebird on this column: a non-ASCII text on
+// a NONE column, whose bytes the none_encoding decodes.
+static bool NoneRefuses(const FilterColumn &column, const Value &value) {
+    if (!column.ascii_only || value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) return false;
+    if (IsAscii(StringValue::Get(value))) return false;
+    column.none_refused = true;
+    return true;
+}
 
 // What a filter became in Firebird SQL.
 struct TranslatedFilter {
@@ -120,6 +143,15 @@ struct TranslatedFilter {
     // to the scan.
     bool exact = false;
 };
+
+bool FirebirdBoundStaysLocal(const FirebirdColumnDesc *desc, const std::string &text) {
+    if (!desc || !desc->pad_space) return false;
+    if (!text.empty() && text.back() == ' ') return true;
+    for (const char c : text) {
+        if (static_cast<unsigned char>(c) < 0x20) return true;
+    }
+    return false;
+}
 
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length) {
     if (cast_length) *cast_length = 0;
@@ -160,15 +192,16 @@ bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *ca
     // Otherwise the text equals no row. To sort it, Firebird needs all of it,
     // which the parameter has no room for: it goes in a cast to the column's
     // charset and collation, as long as the text. Not past 5000 characters,
-    // well within a VARCHAR. Not on NONE either, which counts bytes.
-    if (!cast_length || !is_text || in_bytes || desc->charset_name.empty() || desc->collation_name.empty()) {
+    // well within a VARCHAR. Not on OCTETS. NONE counts bytes.
+    if (!cast_length || !is_text || desc->character_set_id == 1 || desc->charset_name.empty() ||
+        desc->collation_name.empty()) {
         return false;
     }
     // UNICODE_FSS sizes a VARCHAR in 3-byte units, and a 4-byte character
     // takes two of them: there the length is the text's bytes.
     idx_t length = 0;
     for (const char c : text) {
-        if (fss || (static_cast<unsigned char>(c) & 0xC0) != 0x80) ++length;
+        if (fss || desc->character_set_id == 0 || (static_cast<unsigned char>(c) & 0xC0) != 0x80) ++length;
     }
     if (length > 5000) return false;
     *cast_length = length;
@@ -194,10 +227,24 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
     TranslatedFilter result;
     const char *op = ComparisonToSql(type);
     if (!op) return result;
+    if (NoneRefuses(column, constant)) return result;
+    const bool pad_text = constant.type().id() == LogicalTypeId::VARCHAR && column.desc && column.desc->pad_space;
+    if (type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL &&
+        constant.type().id() == LogicalTypeId::VARCHAR &&
+        FirebirdBoundStaysLocal(column.desc, StringValue::Get(constant))) {
+        // A bound that ends in a space or has a byte below it (the lower bound
+        // of LIKE 'ABC %'): with PAD SPACE, 'ABC' >= 'ABC ' is true for
+        // Firebird. The scan compares it byte by byte instead.
+        column.text_refused = column.text_refused || pad_text;
+        return result;
+    }
     if (IsBindableType(constant.type())) {
         const bool ordering = type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL;
         idx_t cast_length = 0;
-        if (!FirebirdColumnTakes(column.desc, constant, ordering ? &cast_length : nullptr)) return result;
+        if (!FirebirdColumnTakes(column.desc, constant, ordering ? &cast_length : nullptr)) {
+            column.text_refused = column.text_refused || pad_text;
+            return result;
+        }
         std::string operand = "?";
         std::string column_sql = column.sql;
         if (cast_length) {
@@ -230,6 +277,19 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
     return result;
 }
 
+bool FirebirdTranslateTextComparison(const FirebirdColumnDesc &desc, const std::string &column_sql,
+                                     ExpressionType type, Value &param, std::string &sql) {
+    FilterColumn column;
+    column.sql = column_sql;
+    column.desc = &desc;
+    std::vector<Value> params;
+    const auto translated = TranslateConstant(column, type, param, params);
+    if (translated.sql.empty() || !translated.exact || params.size() != 1) return false;
+    sql = translated.sql;
+    param = params[0];
+    return true;
+}
+
 // `column IN (values)`. A value the column can't hold (longer text, an
 // infinite date) equals no row, so pushing the others is still exact.
 static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Value> &values,
@@ -241,6 +301,9 @@ static TranslatedFilter TranslateIn(const FilterColumn &column, const vector<Val
         result.sql = "(1=0)";
         result.exact = true;
         return result;
+    }
+    for (const auto &v : values) {
+        if (NoneRefuses(column, v)) return result;
     }
     const size_t saved = params_out.size();
     std::string sql;
@@ -414,7 +477,14 @@ static TranslatedFilter TranslateFilterExpression(const FilterColumn &column, co
     switch (expr.GetExpressionClass()) {
     case ExpressionClass::BOUND_FUNCTION:
         if (ExpressionFilter::IsRootOptionalExpression(expr)) {
-            result.exact = true;  // nothing to push, nothing to check
+            // Nothing to push, nothing to check: DuckDB checks it again. Still
+            // translate what it wraps, to learn whether a part (a non-ASCII IN
+            // list on a NONE column, a bound that stays local) was left to
+            // DuckDB, which compares text byte by byte. Build() reports it.
+            std::vector<Value> unused;
+            auto child = ExpressionFilter::GetOptionalFilterChild(expr);
+            if (child) TranslateFilterExpression(column, *child, unused);
+            result.exact = true;
             return result;
         }
         if (BoundComparisonExpression::IsComparison(expr)) {
@@ -585,20 +655,18 @@ static void AddScanFilters(const FilterColumn &column, column_t projected_col, c
     out.push_back({projected_col, &filter});
 }
 
-// A predicate that touches a Firebird CHARACTER SET NONE text column
-// CANNOT be safely pushed down when `none_encoding != STRICT`: the
-// SqlLiteral we'd emit is UTF-8 (DuckDB's internal encoding), but the
-// server compares against the raw bytes the writing application stored,
-// so a row containing the correct value can silently fail the predicate.
+// A predicate that touches a Firebird CHARACTER SET NONE text column is not
+// pushed when `none_encoding != STRICT`, unless every text constant in it is
+// ASCII: the server compares raw bytes, and a UTF-8 literal with other
+// characters would not match what the writing application stored. ASCII bytes
+// are the same in every encoding, so Firebird decides, as on any other charset
+// (byte order, PAD SPACE: 'ABC ' equals 'ABC'). DuckDB would compare byte by
+// byte and lose those rows.
 //
 // In STRICT mode the row would fail UTF-8 validation at fetch time
 // anyway (the scanner raises an IOException there), so leaving the
 // predicate pushable is fine — Firebird does the filtering, DuckDB
 // never sees the offending bytes. Hence we return false for STRICT.
-// A future refactor could short-circuit STRICT NONE pushdown to
-// guarantee the error surfaces at the same point regardless of
-// pushdown decisions, but that needs a verified reverse-transcode
-// plan and is tracked in the v0.5 roadmap.
 static bool IsNoneTextColumnGated(const FirebirdColumnDesc &desc,
                                    NoneEncoding mode) {
     if (mode == NoneEncoding::STRICT) return false;
@@ -606,6 +674,11 @@ static bool IsNoneTextColumnGated(const FirebirdColumnDesc &desc,
     return desc.sqltype == SQL_TEXT ||
            desc.sqltype == SQL_VARYING ||
            (desc.sqltype == SQL_BLOB && desc.sqlsubtype == 1);
+}
+
+bool FirebirdNoneAsciiPushable(const FirebirdColumnDesc &desc, NoneEncoding mode) {
+    return mode != NoneEncoding::BLOB && desc.character_set_id == 0 &&
+           (desc.sqltype == SQL_TEXT || desc.sqltype == SQL_VARYING);
 }
 
 FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
@@ -704,7 +777,12 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
             // CHARACTER SET NONE text + caller is transcoding bytes
             // client-side: drop the predicate and let the scan filter
             // post-transcode. See IsNoneTextColumnGated() comment.
+            bool none_ascii = false;
             if (column_descs && source_col < column_descs->size() &&
+                IsNoneTextColumnGated((*column_descs)[source_col], none_encoding)) {
+                none_ascii = FirebirdNoneAsciiPushable((*column_descs)[source_col], none_encoding);
+            }
+            if (column_descs && source_col < column_descs->size() && !none_ascii &&
                 IsNoneTextColumnGated((*column_descs)[source_col], none_encoding)) {
                 r.residual_filter_indices.push_back(filter_idx++);
                 r.residual_filter_reasons.push_back("NONE_CHARSET");
@@ -722,6 +800,7 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
             FilterColumn column;
             column.sql = QuoteIdent(all_column_names[source_col]);
             column.max_params = FIREBIRD_MAX_PARAMS - MinValue(extra_params, FIREBIRD_MAX_PARAMS);
+            column.ascii_only = none_ascii;
             if (column_descs && source_col < column_descs->size()) {
                 column.desc = &(*column_descs)[source_col];
                 if (IsDecfloatType(column.desc->sqltype)) {
@@ -738,7 +817,12 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
             }
             if (!translated.exact || translated.sql.empty()) {
                 r.residual_filter_indices.push_back(filter_idx);
-                r.residual_filter_reasons.push_back("UNSUPPORTED_OP");
+                r.residual_filter_reasons.push_back(column.none_refused ? "NONE_CHARSET" : "UNSUPPORTED_OP");
+            } else if (column.none_refused || column.text_refused) {
+                // An optional part (an IN list, an OR) was left to DuckDB, which
+                // compares it byte by byte, while the rest was pushed.
+                r.residual_filter_indices.push_back(filter_idx);
+                r.residual_filter_reasons.push_back(column.none_refused ? "NONE_CHARSET" : "UNSUPPORTED_OP");
             }
             ++filter_idx;
         }

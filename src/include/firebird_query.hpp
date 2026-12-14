@@ -15,10 +15,27 @@ namespace duckdb {
 // `>=`, pass `cast_length`: on a CHAR / VARCHAR it gets the length of the
 // VARCHAR, in the column's charset and collation, that the whole text must
 // be cast to (0 when no cast is needed). The answer stays false past 5000
-// characters (bytes on UNICODE_FSS), on NONE and OCTETS, and when the names
+// characters (bytes on UNICODE_FSS and NONE), on OCTETS, and when the names
 // of the column's charset and collation are not known. UNICODE_FSS counts a
 // 4-byte character as two.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length = nullptr);
+
+// True when an ordering bound (`<`, `<=`, `>`, `>=`) with this text must stay
+// with the scan: the column is PAD SPACE, and the text ends in a space or has a
+// byte below a space. Firebird pads the shorter side with spaces, so 'ABC' is
+// >= 'ABC ' and >= 'ABC\x1f' for it, but not byte by byte.
+bool FirebirdBoundStaysLocal(const FirebirdColumnDesc *desc, const std::string &text);
+
+// `column <op> 'text'` as the scan's own filter translation spells it, cast of
+// a long bound included. False when it can't go to Firebird. `param` comes
+// back as the value to bind.
+bool FirebirdTranslateTextComparison(const FirebirdColumnDesc &desc, const std::string &column_sql,
+                                     ExpressionType type, Value &param, std::string &sql);
+
+// True for a NONE CHAR / VARCHAR column that is decoded (not STRICT, not
+// BLOB): a filter whose text constants are all ASCII goes to Firebird, which
+// compares by byte order with PAD SPACE.
+bool FirebirdNoneAsciiPushable(const FirebirdColumnDesc &desc, NoneEncoding mode);
 
 // Firebird 3 and 4 take at most this many values in one IN list.
 static constexpr idx_t FIREBIRD_VALUES_PER_IN = 1500;
@@ -36,10 +53,10 @@ static constexpr size_t FIREBIRD_MAX_PARAMS = 32000;
 // Result::scan_filters, and the scan must apply it to the rows it fetched.
 //
 // Text columns whose Firebird CHARACTER SET is NONE (character_set_id == 0)
-// are special-cased: when `none_encoding != STRICT`, any predicate that
-// touches such a column is left residual so DuckDB re-evaluates it after
-// transcoding. The SqlLiteral we'd otherwise emit is UTF-8 and would not
-// compare equal to raw CP1252 / Latin-1 bytes server-side.
+// are special-cased: when `none_encoding != STRICT`, a predicate with a
+// non-ASCII text constant on such a column is left residual (the scan applies
+// it after transcoding). The constant is UTF-8 and would not compare equal
+// to raw CP1252 / Latin-1 bytes server-side. ASCII constants are pushed.
 class FirebirdQueryBuilder {
 public:
     // A filter the scan applies itself. `column` indexes column_ids; `filter`

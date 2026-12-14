@@ -266,13 +266,20 @@ by the scan to the rows it fetched. Two things to know:
   whole, cast to a `VARCHAR` of its length in the column's charset and
   collation; Firebird then doesn't use an index for that comparison. The
   scan compares it instead past 5000 characters (5000 bytes on
-  `UNICODE_FSS`), on `CHARACTER SET NONE` and `OCTETS` columns, and when it
+  `UNICODE_FSS`), on `OCTETS` columns, and when it
   could not read the collation's name. A character the column's charset
   lacks fails the query, as it does for a text that fits.
 
-An `OR` that mixes other conditions on a text column (`C = 'a' OR C > 'x'`,
-`C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can miss
-rows that are equal only by the collation. `C IN ('a', 'b')` and
+An `OR` of comparisons on one text column (`C = 'a' OR C > 'x'`) goes to
+Firebird whole, like `C IN ('a', 'b')` and `C = 'a' OR C = 'b'`, when every part
+can go; a constant `NULL` part is skipped. An `OR` that mixes other conditions
+(`C IS NULL OR C = 'a'`) is compared by DuckDB, also byte by byte, so it can
+miss rows that are equal only by the collation. The same holds for an `OR` of
+comparisons with a part that can't go (a bound that ends in a space or has a
+byte below a space on a `PAD SPACE` column, or a non-ASCII constant on a
+`CHARACTER SET NONE` column); it adds `UNSUPPORTED_OP` or `NONE_CHARSET` to
+`not_pushed_reasons`, also when another filter on the column was pushed, so
+`firebird_unpushed_mode = 'error'` stops it. `C IN ('a', 'b')` and
 `C = 'a' OR C = 'b'` are not affected, except for:
 
 - very long lists: more than 15000 values in all `IN` lists of the query, fewer
@@ -283,18 +290,30 @@ rows that are equal only by the collation. `C IN ('a', 'b')` and
   ISO8859_1;
 - a value longer than a `UNICODE_FSS` column, which counts an emoji as two
   characters;
-- `CHARACTER SET NONE` columns, without `none_pushdown` (for `IN` only) or
-  `none_encoding='strict'`.
+- `CHARACTER SET NONE` columns, for values with a non-ASCII character, without
+  `none_pushdown` (for `IN` only) or `none_encoding='strict'`.
 
 The first three give such wrong rows **without an error** (on Firebird 3 a very
 long list can fail instead). They are reported as `TEXT_IN_BYTEWISE` in
 `not_pushed_reasons`, so `SET firebird_unpushed_mode = 'error'` stops the query
 instead.
 
+**Known limits.** A filter that DuckDB evaluates itself compares text byte by
+byte, without `PAD SPACE` or the column's collation. This holds for:
+
+- an `OR` across different columns (`C = 'a' OR ID = 4`);
+- a filter that DuckDB checks again above a materialized CTE;
+- a `LIKE` prefix that DuckDB rewrites as a range, when the stored values hold
+  control characters below a space.
+
+These do not give an error or a reason. They are the same as in v1.6.1.
+
 A text `NOT IN` list goes to Firebird, in lists of 1500 values (without the
 values the column can't hold, which DuckDB checks), except on a
-`CHARACTER SET NONE` column without `none_encoding='strict'`, where DuckDB
-compares it. Its values don't count toward the 15000 above, and past 32767
+`CHARACTER SET NONE` column with a non-ASCII value, without
+`none_encoding='strict'`, where DuckDB compares it. When the column holds none
+of the values, the list keeps every row that isn't NULL: Firebird gets
+`col IS NOT NULL`. Its values don't count toward the 15000 above, and past 32767
 values the query fails with a Firebird error.
 
 DuckDB also answers a range whose ends are reversed in byte order, such as
@@ -1381,7 +1400,7 @@ Remedy per `not_pushed_reasons` code (the codes are a stable API):
 
 | Reason | Meaning | Remedy |
 |---|---|---|
-| `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed. With `none_pushdown=true` this means the literal had no byte in the target encoding (e.g. `'€'` under `iso8859_1`) or the column is a NONE text BLOB; without the flag, every text filter on NONE columns is gated. | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (direct `firebird_scan` parameter or ATTACH option) to push `=` / `IN` over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` always stay client-side. Confirm with `firebird_explain_pushdown`. |
+| `NONE_CHARSET` | The filter targets a `CHARACTER SET NONE` text column and was not pushed. With `none_pushdown=true` this means the literal had no byte in the target encoding (e.g. `'€'` under `iso8859_1`), the filter is a `NOT IN` or a range with a non-ASCII constant (never pushed under `none_pushdown`, even when encodable), or the column is a NONE text BLOB; without the flag, every text filter with a non-ASCII constant on NONE columns is gated (ASCII constants are pushed). | Use `none_encoding='strict'` for known-UTF-8 data, or set `none_pushdown=true` (direct `firebird_scan` parameter or ATTACH option) to push `=` / `IN` with non-ASCII constants over NONE CHAR/VARCHAR; ranges, `LIKE` and `NOT IN` with such constants stay client-side. Confirm with `firebird_explain_pushdown`. |
 | `UNSUPPORTED_OP` | The filter operator/shape/constant type has no Firebird SQL translation yet, or the constant does not fit the column. | Simplify the predicate or accept DuckDB-side filtering. |
 | `TEXT_IN_BYTEWISE` | A text `IN` list the scan can't send whole (too many values, or a value it can't send for the column's charset) is compared byte by byte, so rows equal only by the column's collation or by trailing spaces are missing. See [Filters the scan applies itself](#filters-the-scan-applies-itself). | Split a long list; otherwise use `firebird_query`. |
 | `ROWID_OR_INVALID_COLUMN` | The filter targets the virtual rowid or a column outside the resolved schema. | Filter on real columns instead of `rowid`. |
@@ -1452,7 +1471,7 @@ Rejected input (raises an error):
 #### Invariants
 
 - `len(residual_filters) == len(not_pushed_reasons)` always holds.
-- A `NOT IN` on a `CHARACTER SET NONE` text column is recorded in
+- A `NOT IN` with a non-ASCII value on a `CHARACTER SET NONE` text column is recorded in
   `residual_filters` as `complex_filter[none_gated]` with the parallel
   `not_pushed_reasons` entry `NONE_CHARSET`. A text `IN` list the scan can't
   send whole is recorded as `complex_filter[text_in]`, with
@@ -1965,13 +1984,29 @@ Scope and behavior:
 
 ### Charset handling of `CHARACTER SET NONE` text filters
 
-By default, text filters that touch a `CHARACTER SET NONE` CHAR/VARCHAR (or
-NONE text BLOB) column are **not** pushed to Firebird unless
-`none_encoding='strict'`: DuckDB literals are UTF-8 while the server stores
-and compares raw bytes, so a pushed UTF-8 literal could silently miss rows
+A filter on a `CHARACTER SET NONE` CHAR/VARCHAR column whose text constants
+are all ASCII goes to Firebird, with `=`, `<>`, `<`, `<=`, `>`, `>=`,
+`BETWEEN`, `IN`, `NOT IN` and `c = 'a' OR c = 'b'`. ASCII bytes are the same
+in every `none_encoding`, so Firebird decides: it compares NONE text by byte
+order with `PAD SPACE`, so a stored `'ABC '` equals `'ABC'`. (Before this,
+DuckDB compared them byte by byte, and a row stored with a trailing space
+was missing from `WHERE c = 'ABC'` and extra in `c NOT IN ('ABC')`.) This
+needs no option, except for a NONE text BLOB or `none_encoding='blob'`.
+Other forms, such as `LIKE '%ABC'`, stay in DuckDB. A prefix `LIKE 'ABC%'`
+goes as a range. On a `PAD SPACE` column (also UTF8), a range bound that ends
+in a space (`C >= 'ABC '`, the lower bound of `LIKE 'ABC %'`) is compared by
+the scan, byte by byte (also a bound with a byte below a space); the other
+bound is still pushed. An `OR` of comparisons on one text column
+(`C = 'a' OR C > 'x'`) goes to Firebird whole when every part can be pushed.
+
+Text filters with a non-ASCII constant, or on a NONE text BLOB, are **not**
+pushed to Firebird unless `none_encoding='strict'`: DuckDB literals are UTF-8
+while the server stores and compares raw bytes, so a pushed UTF-8 literal
+could silently miss rows
 (`'São Paulo'` is `53 E3 6F ...` on a Windows-1252 disk but
-`53 C3 A3 6F ...` in UTF-8). The filtered predicate is applied by DuckDB
-after transcoding, so results stay correct either way.
+`53 C3 A3 6F ...` in UTF-8). The filtered predicate is applied by the scan
+after transcoding, so results stay correct either way (reported as
+`NONE_CHARSET`).
 
 `none_pushdown=true` (a `firebird_scan` named parameter or an ATTACH
 option) opts into pushing **`=` and `IN (constants)`** over NONE
@@ -1993,8 +2028,8 @@ WHERE CITY IN ('São Paulo', 'Resende');
 
 How it stays lossless:
 
-- Firebird compares `CHARACTER SET NONE` values **byte-by-byte** (binary
-  semantics, no collation). Each UTF-8 literal is re-encoded to the target
+- Firebird compares `CHARACTER SET NONE` values by byte order with
+  `PAD SPACE` (no other collation). Each UTF-8 literal is re-encoded to the target
   encoding's raw bytes — byte-identical to what a Windows-1252 / Latin-1
   writer stored — so a row matches exactly when its transcoded value equals
   the literal.

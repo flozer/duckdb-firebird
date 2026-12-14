@@ -117,7 +117,7 @@ SELECT len(residual_filters) = len(not_pushed_reasons)
 true
 
 # Task 6: NONE-gated complex filter surfaces in explain
-# A NOT IN over a CHARACTER SET NONE text column cannot be pushed to Firebird
+# A NOT IN with a non-ASCII value over a CHARACTER SET NONE text column cannot be pushed to Firebird
 # (UTF-8 literal vs raw CP1252 bytes), so the scanner records it in
 # gated_complex_reasons. firebird_explain_pushdown must mirror that:
 # residual_filters contains 'complex_filter[none_gated]' and the parallel
@@ -130,20 +130,20 @@ ATTACH '${FIREBIRD_NONE_DB}' AS fbn (TYPE firebird);
 
 query I
 SELECT list_contains(residual_filters, 'complex_filter[none_gated]')
-  FROM firebird_explain_pushdown('SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''b'')');
+  FROM firebird_explain_pushdown('SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''ä'')');
 ----
 true
 
 query I
 SELECT list_contains(not_pushed_reasons, 'NONE_CHARSET')
-  FROM firebird_explain_pushdown('SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''b'')');
+  FROM firebird_explain_pushdown('SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''ä'')');
 ----
 true
 
 # Invariant holds for the NONE-gated case too
 query I
 SELECT len(residual_filters) = len(not_pushed_reasons)
-  FROM firebird_explain_pushdown('SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''b'')');
+  FROM firebird_explain_pushdown('SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''ä'')');
 ----
 true
 
@@ -248,6 +248,6 @@ true
 
 query I
 SELECT charset_pushdown_blocked FROM firebird_explain_pushdown(
-    'SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''b'')');
+    'SELECT * FROM fbn.main.TXT WHERE LABEL NOT IN (''a'',''ä'')');
 ----
 true

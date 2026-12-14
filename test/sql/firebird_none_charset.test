@@ -198,10 +198,10 @@ SELECT ID, LABEL FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding=
 1	pure ascii
 
 # --- Pushdown explainability (Phase 4 #3): NONE_CHARSET reason --------
-# A NOT IN over a CHARACTER SET NONE text column under win1252 transcoding
-# is a complex filter the scanner would otherwise lift into a Firebird
-# predicate. NONE gating blocks it (a UTF-8 literal can't be compared
-# against raw CP1252 bytes server-side), so it stays in DuckDB. This is the
+# A NOT IN with a non-ASCII value over a CHARACTER SET NONE text column under
+# win1252 transcoding is a complex filter the scanner would otherwise lift
+# into a Firebird predicate. NONE gating blocks it (a UTF-8 literal can't be
+# compared against raw CP1252 bytes server-side), so it stays in DuckDB. This is the
 # deterministic case proving not_pushed_reasons captures a REAL reason:
 # the complex filter is recorded residual AND tagged NONE_CHARSET, and no
 # Firebird predicate fragment is pushed for it.
@@ -214,7 +214,7 @@ require-env ISC_PASSWORD
 
 statement ok
 SELECT ID FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding='win1252')
- WHERE LABEL NOT IN ('foo', 'bar');
+ WHERE LABEL NOT IN ('foo', 'bär');
 
 query T
 SELECT array_length(residual_filters) > 0
@@ -248,3 +248,18 @@ SELECT default_charset, list_contains(warnings, 'charset_none')
 FROM firebird_health('att');
 ----
 NONE	true
+
+# With ASCII values only, the same NOT IN goes to Firebird: ASCII bytes are the
+# same in every none_encoding, and Firebird decides.
+query I
+SELECT ID FROM firebird_scan('${FIREBIRD_NONE_DB}', 'TXT', none_encoding='win1252')
+ WHERE LABEL NOT IN ('foo', 'bar') ORDER BY ID;
+----
+1
+2
+3
+
+query TI
+SELECT contains(remote_sql, '"LABEL" NOT IN ('), len(residual_filters) FROM firebird_last_query();
+----
+true	0

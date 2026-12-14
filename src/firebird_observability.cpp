@@ -267,10 +267,11 @@ shared_ptr<FirebirdObservabilityState> GetObservabilityState(ClientContext &ctx)
 
 static const char *RemedyForReason(const std::string &reason) {
     if (reason == "NONE_CHARSET") {
-        return "columns declared CHARACTER SET NONE only push text filters "
-               "under none_encoding='strict' or, for '=' / IN on CHAR / "
-               "VARCHAR, with the none_pushdown=true opt-in - ranges, LIKE "
-               "and NOT IN are always transcoded client-side";
+        return "columns declared CHARACTER SET NONE push text filters with "
+               "ASCII constants only, or under none_encoding='strict' or, "
+               "for '=' / IN on CHAR / VARCHAR, with the none_pushdown=true "
+               "opt-in - ranges, LIKE and NOT IN with other characters are "
+               "always transcoded client-side";
     }
     if (reason == "TEXT_IN_BYTEWISE") {
         return "a text IN list the scan can't send whole (too many values, "

@@ -101,18 +101,27 @@ Some filters are still left to DuckDB, and can drop such rows:
   of the 32767 parameters of a statement);
 - a list with a non-ASCII value, on a charset other than UTF8, WIN1252 and
   ISO8859_1;
-- a list on a `CHARACTER SET NONE` column, without `none_pushdown` (`IN` only) or
-  `none_encoding='strict'`;
+- a list with a non-ASCII value on a `CHARACTER SET NONE` column, without
+  `none_pushdown` (`IN` only) or `none_encoding='strict'` (ASCII values go to
+  Firebird);
 - a list on a text `BLOB` column, or with a value longer than a `UNICODE_FSS`
   column;
-- an `OR` that mixes other conditions, such as `col = 'a' OR col > 'b'`.
+- an `OR` of comparisons that can't go whole, or that mixes other conditions.
+  `col = 'a' OR col > 'b'` goes whole, every part in one predicate, when each
+  part can go to Firebird; a constant `NULL` part is skipped. If one part can't
+  (a bound that ends in a space or has a byte below a space on a `PAD SPACE`
+  column, a non-ASCII value on a `CHARACTER SET NONE` column), the `OR` stays
+  with DuckDB and adds `UNSUPPORTED_OP` or `NONE_CHARSET` to
+  `not_pushed_reasons`, also when another filter on the column was pushed.
 
 A list that is too long, has such a non-ASCII value or such a `UNICODE_FSS`
 value gives no error by itself: it adds `TEXT_IN_BYTEWISE` to
 `not_pushed_reasons`, which `firebird_unpushed_mode = 'error'` turns into one.
 A text `NOT IN` list goes to Firebird (without the values the column can't
-hold), in lists of 1500 values, except on a `CHARACTER SET NONE` column without
-`none_encoding='strict'`; past 32767 values the statement fails. A value with
+hold), in lists of 1500 values, except on a `CHARACTER SET NONE` column with a
+non-ASCII value, without `none_encoding='strict'`; past 32767 values the
+statement fails. When the column can hold none of the values, the list keeps
+every row that isn't NULL: Firebird gets `col IS NOT NULL`. A value with
 only spaces past the column's length is sent without them when the collation is
 `PAD SPACE` (`RDB$COLLATION_ATTRIBUTES`, read with the column descriptions),
 and equals no row otherwise. A range with a text longer than the column (by
@@ -129,7 +138,7 @@ the query. (Cutting the text would not do: with characters that sort as two,
 such as `ä` as `ae`, a row can sort past a longer text.) The names come from
 the catalog with the column descriptions. Without them, past 5000 characters
 (bytes on `UNICODE_FSS`, which counts a 4-byte character as two), and on
-`CHARACTER SET NONE` and `OCTETS` columns, the scan compares the text instead.
+`OCTETS` columns, the scan compares the text instead.
 
 Literal formatting covers TINYINT…HUGEINT, FLOAT/DOUBLE, DECIMAL,
 VARCHAR (single-quoted with embedded-quote escape), DATE, TIME,
