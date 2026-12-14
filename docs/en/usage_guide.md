@@ -134,6 +134,11 @@ the previous build. Check with
 and, if you need the new build at once, use the release asset (below;
 `-duckdb2` suffix for DuckDB v2.0).
 
+v1.6.2 (GitHub release) fixes scans that missed rows on `CHARACTER SET NONE`
+text columns stored with trailing spaces, and `OR` / `LIKE 'ABC %'` filters on
+text; see [release_notes_v1.6.2.md](release_notes_v1.6.2.md). Upgrade if you
+filter on NONE text columns.
+
 v1.6.1 (GitHub release) fixes scans that returned wrong or missing rows
 without an error; see
 [release_notes_v1.6.1.md](release_notes_v1.6.1.md). Upgrade if you filter on

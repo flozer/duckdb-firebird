@@ -36,6 +36,7 @@ Rule:
 | Release notes v1.4.1 | `docs/en/release_notes_v1.4.1.md` | `docs/pt/release_notes_v1.4.1.md` | Paired |
 | Release notes v1.5.0 | `docs/en/release_notes_v1.5.0.md` | `docs/pt/release_notes_v1.5.0.md` | Paired |
 | Release notes v1.6.0 | `docs/en/release_notes_v1.6.0.md` | `docs/pt/release_notes_v1.6.0.md` | Paired |
+| Release notes v1.6.2 | `docs/en/release_notes_v1.6.2.md` | `docs/pt/release_notes_v1.6.2.md` | Paired |
 | Release notes v1.6.1 | `docs/en/release_notes_v1.6.1.md` | `docs/pt/release_notes_v1.6.1.md` | Paired |
 | DuckDB 1.5.x compatibility plan | covered by `docs/en/roadmap.md` compatibility matrix | `docs/pt/duckdb_1_5_compatibility_plan.md` | Paired for decisions; PT carries the per-version validation records |
 | Architecture | `docs/en/architecture.md` | pending | Internal/developer doc; translate when DEV workflow depends on it |
