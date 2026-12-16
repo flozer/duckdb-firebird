@@ -125,9 +125,9 @@ O catalogo Firebird e read-only, a menos que o ATTACH use a opcao
 
 ### Status atual
 
-A versao publica atual do projeto e `v1.6.0`. O pedido de publicacao no
+A versao publica atual do projeto e `v1.6.2`. O pedido de publicacao no
 catalogo DuckDB Community foi mergeado em
-[`duckdb/community-extensions#3915`](https://github.com/duckdb/community-extensions/pull/3915),
+[`duckdb/community-extensions#3988`](https://github.com/duckdb/community-extensions/pull/3988),
 com `repo.ref` fixado no commit do release. O catalogo compila e publica cada
 linha do DuckDB (v1.5.x e v2.0.x) separadamente, entao por um tempo depois do
 merge o `INSTALL firebird FROM community` de uma linha pode ainda baixar o
