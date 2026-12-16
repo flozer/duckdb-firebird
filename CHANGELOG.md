@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Wrong rows**: v1.6.2 compared any range bound that ends in a space or has
+  a byte below a space byte by byte on a `PAD SPACE` column, ignoring
+  `PAD SPACE` and the collation: `C >= 'abc '` missed `'abc'`, and on
+  `UNICODE_CI` also `'ABC'`; `C < 'abc '`, `C > 'ABC '`, `C <= 'ABC '` and
+  `BETWEEN` were wrong too. Only the range DuckDB makes of a prefix
+  `LIKE 'abc %'` (`C >= 'abc '` with its partner `C < 'abc!'`) is now compared
+  byte by byte, each bound when it ends in a space or has a byte below a space;
+  every other bound goes to Firebird, as on v1.6.1 for every charset but
+  `CHARACTER SET NONE` (where v1.6.1 kept text filters in the scan by
+  default). A range written by hand as exactly that pair, or that DuckDB
+  reduces to it, still gets the `LIKE` answer. An `OR` with such a bound
+  (`C = 'a' OR C > 'x '`) now goes to Firebird whole, as other `OR`s of
+  comparisons do since v1.6.2.
+
 ## [v1.6.2] - 2026-12-14
 
 ### Fixed

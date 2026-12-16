@@ -3,6 +3,7 @@
 #include "firebird_types.hpp"
 
 #include <sstream>
+#include <unordered_set>
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/optional_idx.hpp"
@@ -112,6 +113,10 @@ struct FilterColumn {
     // A text comparison on a PAD SPACE column that stayed out of the remote SQL.
     // If it was an optional part, DuckDB checks it again byte by byte.
     mutable bool text_refused = false;
+    // The `>=` and `<` texts of the ranges DuckDB makes of a prefix LIKE that
+    // are on the column (see CollectPrefixBounds).
+    std::unordered_set<std::string> prefix_lower_bounds;
+    std::unordered_set<std::string> prefix_upper_bounds;
 };
 
 static bool IsAscii(const std::string &text) {
@@ -229,13 +234,19 @@ static TranslatedFilter TranslateConstant(const FilterColumn &column, Expression
     if (!op) return result;
     if (NoneRefuses(column, constant)) return result;
     const bool pad_text = constant.type().id() == LogicalTypeId::VARCHAR && column.desc && column.desc->pad_space;
-    if (type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL &&
-        constant.type().id() == LogicalTypeId::VARCHAR &&
+    if (constant.type().id() == LogicalTypeId::VARCHAR &&
+        ((type == ExpressionType::COMPARE_GREATERTHANOREQUALTO &&
+          column.prefix_lower_bounds.count(StringValue::Get(constant))) ||
+         (type == ExpressionType::COMPARE_LESSTHAN && column.prefix_upper_bounds.count(StringValue::Get(constant)))) &&
         FirebirdBoundStaysLocal(column.desc, StringValue::Get(constant))) {
-        // A bound that ends in a space or has a byte below it (the lower bound
-        // of LIKE 'ABC %'): with PAD SPACE, 'ABC' >= 'ABC ' is true for
-        // Firebird. The scan compares it byte by byte instead.
-        column.text_refused = column.text_refused || pad_text;
+        // A bound of the range DuckDB makes of LIKE 'ABC %', with a space at the
+        // end or a byte below it: with PAD SPACE, 'ABC' >= 'ABC ' is true for
+        // Firebird, and an ICU collation ignores most control characters, so
+        // LIKE 'ABC' || chr(31) || '%' would lose its rows to
+        // `< 'ABC' || chr(32)`, read as `< 'ABC'`. The scan compares it byte by
+        // byte instead, as LIKE does. Any other bound goes to Firebird: there
+        // PAD SPACE and the collation are what the query asks for.
+        column.text_refused = true;
         return result;
     }
     if (IsBindableType(constant.type())) {
@@ -540,6 +551,170 @@ using LegacyOptionalFilter = OptionalFilter;
 #define FB_TFT(name) TableFilterType::LEGACY_##name
 #endif
 
+// DuckDB turns LIKE 'p%' and prefix(col, 'p') into `col >= 'p' AND col < 'q'`,
+// where `q` is `p` with its last code point raised by one (FindNextLegalUTF8).
+// When that code point is U+10FFFF, DuckDB 1.5 makes no upper bound, and
+// DuckDB 2.0 drops it and raises the one before. False when there is no `q`.
+static bool RaiseLastCodePoint(std::string text, std::string &raised) {
+    uint32_t cp = 0;
+    size_t start = 0;
+    while (true) {
+        start = text.size();
+        while (start > 0 && (static_cast<unsigned char>(text[start - 1]) & 0xC0) == 0x80) --start;
+        if (start == 0) return false;
+        --start;
+        const auto lead = static_cast<unsigned char>(text[start]);
+        const size_t size = text.size() - start;
+        if (lead < 0x80 && size == 1) {
+            cp = lead;
+        } else if ((lead & 0xE0) == 0xC0 && size == 2) {
+            cp = lead & 0x1F;
+        } else if ((lead & 0xF0) == 0xE0 && size == 3) {
+            cp = lead & 0x0F;
+        } else if ((lead & 0xF8) == 0xF0 && size == 4) {
+            cp = lead & 0x07;
+        } else {
+            return false;
+        }
+        for (size_t i = start + 1; i < text.size(); ++i) cp = (cp << 6) | (static_cast<unsigned char>(text[i]) & 0x3F);
+        ++cp;
+        if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xE000;
+        if (cp <= 0x10FFFF) break;
+#ifdef FIREBIRD_DUCKDB_V2
+        text.resize(start);
+#else
+        return false;
+#endif
+    }
+    raised = text.substr(0, start);
+    if (cp < 0x80) {
+        raised += static_cast<char>(cp);
+    } else if (cp < 0x800) {
+        raised += static_cast<char>(0xC0 | (cp >> 6));
+        raised += static_cast<char>(0x80 | (cp & 0x3F));
+    } else if (cp < 0x10000) {
+        raised += static_cast<char>(0xE0 | (cp >> 12));
+        raised += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        raised += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        raised += static_cast<char>(0xF0 | (cp >> 18));
+        raised += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+        raised += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        raised += static_cast<char>(0x80 | (cp & 0x3F));
+    }
+    return true;
+}
+
+// The text bounds of the conditions that all hold on a column.
+struct TextBounds {
+    std::vector<std::string> lower;          // `>= 'p'`
+    std::unordered_set<std::string> upper;   // `< 'q'`
+};
+
+static void AddTextBound(ExpressionType type, const Value &constant, TextBounds &out) {
+    if (constant.IsNull() || constant.type().id() != LogicalTypeId::VARCHAR) return;
+    if (type == ExpressionType::COMPARE_GREATERTHANOREQUALTO) out.lower.push_back(StringValue::Get(constant));
+    if (type == ExpressionType::COMPARE_LESSTHAN) out.upper.insert(StringValue::Get(constant));
+}
+
+#ifdef FIREBIRD_DUCKDB_V2
+// DuckDB 2.0: the conditions are comparisons in nested ANDs.
+static void CollectTextBounds(const Expression &expr, TextBounds &out) {
+    if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+        expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+        for (auto &child : expr.Cast<BoundConjunctionExpression>().GetChildren()) CollectTextBounds(*child, out);
+        return;
+    }
+    if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !BoundComparisonExpression::IsComparison(expr) ||
+        ExpressionFilter::IsRootOptionalExpression(expr)) {
+        return;
+    }
+    auto &cmp = expr.Cast<BoundFunctionExpression>();
+    auto &left = BoundComparisonExpression::Left(cmp);
+    auto &right = BoundComparisonExpression::Right(cmp);
+    const bool col_on_left = IsColumnSubject(left);
+    if (col_on_left == IsColumnSubject(right)) return;
+    Value constant;
+    if (!TryGetConstant(col_on_left ? right : left, constant)) return;
+    const auto type = col_on_left ? expr.GetExpressionType() : FlipComparisonExpression(expr.GetExpressionType());
+    AddTextBound(type, constant, out);
+}
+#endif
+
+// DuckDB 1.5: constant filters in a flat AND.
+static void CollectTextBounds(const TableFilter &filter, TextBounds &out) {
+    switch (filter.filter_type) {
+#ifdef FIREBIRD_DUCKDB_V2
+    case TableFilterType::EXPRESSION_FILTER: {
+        auto &ef = filter.Cast<ExpressionFilter>();
+        if (ef.expr) CollectTextBounds(*ef.expr, out);
+        return;
+    }
+#endif
+    case FB_TFT(CONSTANT_COMPARISON): {
+        auto &c = filter.Cast<LegacyConstantFilter>();
+        AddTextBound(c.comparison_type, c.constant, out);
+        return;
+    }
+    case FB_TFT(CONJUNCTION_AND):
+        for (auto &child : filter.Cast<LegacyConjunctionAndFilter>().child_filters) CollectTextBounds(*child, out);
+        return;
+    default:
+        return;
+    }
+}
+
+#ifdef FIREBIRD_DUCKDB_V2
+// DuckDB 2.0 also turns ILIKE 'p%' into a range, for an ASCII `p`: the lower
+// bound is `p` in upper case, the upper bound `p` in lower case (with 'i' and
+// 'k' as U+0130 and U+212A) raised by one. Gives that upper bound's text before
+// it is raised, from the lower bound.
+static bool CaseInsensitiveUpperText(const std::string &lower_bound, std::string &out) {
+    out.clear();
+    for (const char c : lower_bound) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte & 0x80) return false;
+        const char lower = static_cast<char>(StringUtil::CharacterToLower(static_cast<char>(byte)));
+        if (lower == 'i') {
+            out += "\xC4\xB0";
+        } else if (lower == 'k') {
+            out += "\xE2\x84\xAA";
+        } else {
+            out += lower;
+        }
+    }
+    return !out.empty();
+}
+#endif
+
+// Fills `column.prefix_lower_bounds` and `prefix_upper_bounds`: the `>= 'p'`
+// conditions of `filter` that come with the `< 'q'` partner DuckDB makes of a
+// prefix (LIKE, also ILIKE on DuckDB 2.0), or that have no partner because
+// DuckDB makes none, and those partners.
+static void CollectPrefixBounds(FilterColumn &column, const TableFilter &filter) {
+    TextBounds bounds;
+    CollectTextBounds(filter, bounds);
+    for (const auto &p : bounds.lower) {
+        std::string q;
+        if (!RaiseLastCodePoint(p, q)) {
+            column.prefix_lower_bounds.insert(p);
+            continue;
+        }
+        if (bounds.upper.count(q)) {
+            column.prefix_lower_bounds.insert(p);
+            column.prefix_upper_bounds.insert(q);
+            continue;
+        }
+#ifdef FIREBIRD_DUCKDB_V2
+        std::string text;
+        if (CaseInsensitiveUpperText(p, text) && RaiseLastCodePoint(text, q) && bounds.upper.count(q)) {
+            column.prefix_lower_bounds.insert(p);
+            column.prefix_upper_bounds.insert(q);
+        }
+#endif
+    }
+}
+
 // Recursively translate a TableFilter on `column`, appending its bindable
 // constants to `params_out` in the order of the `?` placeholders.
 //
@@ -807,6 +982,7 @@ FirebirdQueryBuilder::Result FirebirdQueryBuilder::Build(
                     column.sql = "CAST(" + column.sql + " AS VARCHAR(64))";
                 }
             }
+            CollectPrefixBounds(column, filter);
             const auto translated = TranslateFilter(column, filter, r.params);
             if (!translated.sql.empty()) {
                 conds.push_back("(" + translated.sql + ")");
