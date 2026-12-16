@@ -26,6 +26,8 @@ SELECT * FROM firebird_execute('rw', 'EXECUTE BLOCK AS BEGIN
     IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_CS'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_CS'';
     IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_NT'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_NT'';
     IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_NU'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_NU'';
+    IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_PAIR'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_PAIR'';
+    IF (EXISTS(SELECT 1 FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ''SCAN_FILTERS_CTRL'')) THEN EXECUTE STATEMENT ''DROP TABLE SCAN_FILTERS_CTRL'';
     IF (EXISTS(SELECT 1 FROM RDB$FIELDS WHERE RDB$FIELD_NAME = ''SCAN_FILTERS_D_NOPAD'')) THEN EXECUTE STATEMENT ''DROP DOMAIN SCAN_FILTERS_D_NOPAD'';
     IF (EXISTS(SELECT 1 FROM RDB$FIELDS WHERE RDB$FIELD_NAME = ''SCAN_FILTERS_D_PAD'')) THEN EXECUTE STATEMENT ''DROP DOMAIN SCAN_FILTERS_D_PAD'';
     IF (EXISTS(SELECT 1 FROM RDB$COLLATIONS WHERE RDB$COLLATION_NAME = ''SCAN_FILTERS_NOPAD'')) THEN EXECUTE STATEMENT ''DROP COLLATION SCAN_FILTERS_NOPAD'';
@@ -1461,8 +1463,9 @@ SELECT ID FROM rw.main.SCAN_FILTERS_PAIR WHERE V >= 'abc ' AND V < 'b' ORDER BY 
 6
 
 # Known limit: a hand-written pair that is exactly the LIKE range, or a range
-# DuckDB reduces to it, gets the LIKE answer (isql: 1, 2, 6; 1, 2, 3, 6;
-# 1, 2, 6).
+# DuckDB reduces to it, gets the LIKE answer. Firebird returns 1, 2, 6;
+# 1, 2, 3, 6; 1, 2, 6. The LIKE answer is asserted so that a change is seen;
+# whoever lifts the limit should expect Firebird's rows.
 query I
 SELECT ID FROM rw.main.SCAN_FILTERS_PAIR WHERE V >= 'abc ' AND V < 'abc!' ORDER BY ID;
 ----
@@ -1480,6 +1483,16 @@ SELECT ID FROM rw.main.SCAN_FILTERS_PAIR WHERE V >= 'abc ' AND V >= 'abb' AND V 
 ----
 2
 6
+
+# On DuckDB 2.0 the same holds for the pair it makes of ILIKE 'abc %':
+# `>= 'ABC '` stays with the scan (byte by byte, so 'ABC' is out), and
+# `< 'abc!'` goes to Firebird. DuckDB 1.5 makes no range of ILIKE, so both
+# bounds go to Firebird, which returns 1, 2, 3, 6.
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) = CASE WHEN version() LIKE 'v1.%' THEN '1,2,3,6' ELSE '1,2,6' END
+FROM rw.main.SCAN_FILTERS_PAIR WHERE CI >= 'ABC ' AND CI < 'abc!';
+----
+true
 
 statement ok
 SET firebird_unpushed_mode = 'error';
@@ -1508,10 +1521,11 @@ SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_PAIR');
 # A LIKE prefix with a control character: both bounds stay with the scan.
 # With PAD SPACE Firebird reads `CI < 'abc '` as `CI < 'abc'`, and an ICU
 # collation ignores chr(31), so row 6 sorts as 'abcz' and would be lost. It
-# doesn't ignore chr(10), and PAD SPACE drops the spaces of row 4, so
-# `CI < 'abc' || chr(10)` would add row 4. DuckDB 2.0 makes a range of ILIKE
-# too, its lower bound in upper case; on a case-sensitive UNICODE column
-# Firebird sorts 'abc ' below 'ABC '.
+# doesn't ignore chr(10), and PAD SPACE drops the spaces of row 4, so the
+# upper bound of LIKE 'abc' || chr(9) || '%', `CI < 'abc' || chr(10)`, would
+# add row 4 if Firebird compared it (checked below, written by hand). DuckDB
+# 2.0 makes a range of ILIKE too, its lower bound in upper case; on a
+# case-sensitive UNICODE column Firebird sorts 'abc ' below 'ABC '.
 statement ok
 SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_CTRL (ID INTEGER NOT NULL PRIMARY KEY,
     V VARCHAR(10) CHARACTER SET UTF8, CI VARCHAR(10) CHARACTER SET UTF8 COLLATE UNICODE_CI,
@@ -1520,7 +1534,18 @@ SELECT * FROM firebird_execute('rw', 'RECREATE TABLE SCAN_FILTERS_CTRL (ID INTEG
 statement ok
 INSERT INTO rw.main.SCAN_FILTERS_CTRL
 SELECT ID, T, T, T FROM (VALUES (1, 'abc'), (2, 'abc x'), (3, 'ABC'), (4, 'abc  '),
-    (5, 'abc' || chr(9) || 'z'), (6, 'abc' || chr(31) || 'z'), (7, 'ABC x')) t(ID, T);
+    (5, 'abc' || chr(9) || 'z'), (6, 'abc' || chr(31) || 'z'), (7, 'ABC x'),
+    (8, 'ki x'), (9, 'KI ' || chr(9)), (10, 'Ki'),
+    (11, 'abd' || chr(9) || chr(1114111) || chr(9)), (12, 'abd' || chr(9) || chr(1114111))) t(ID, T);
+
+# Written by hand, the bound goes to Firebird (isql: 1, 3, 4, 5).
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CTRL WHERE CI < 'abc' || chr(10) ORDER BY ID;
+----
+1
+3
+4
+5
 
 foreach col V CI U
 
@@ -1540,6 +1565,34 @@ SELECT ID FROM rw.main.SCAN_FILTERS_CTRL WHERE ${col} ILIKE 'abc %' ORDER BY ID;
 2
 4
 7
+
+# DuckDB 2.0 writes 'i' and 'k' as U+0130 and U+212A in the upper bound of
+# ILIKE; the pair is still found, so `${col} >= 'KI '` stays with the scan.
+# Firebird would leave row 9 out on V (PAD SPACE: chr(9) is below a space).
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CTRL WHERE ${col} ILIKE 'ki %' ORDER BY ID;
+----
+8
+9
+
+query I
+SELECT contains(remote_sql, '>= ?') FROM firebird_last_query();
+----
+false
+
+# A prefix that ends in U+10FFFF: DuckDB 1.5 makes no upper bound, and its
+# lone `>=` stays with the scan; DuckDB 2.0 raises chr(9) instead. Firebird
+# would leave row 11 out on V.
+query I
+SELECT ID FROM rw.main.SCAN_FILTERS_CTRL WHERE ${col} LIKE 'abd' || chr(9) || chr(1114111) || '%' ORDER BY ID;
+----
+11
+12
+
+query I
+SELECT contains(remote_sql, '>= ?') FROM firebird_last_query();
+----
+false
 
 endloop
 

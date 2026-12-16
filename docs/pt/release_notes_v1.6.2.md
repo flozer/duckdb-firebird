@@ -49,11 +49,6 @@ outro limite continua indo ao Firebird.
 como `C >= 'joao   '`, agora é comparado byte a byte, e não pelo Firebird. O
 scan não tem como diferenciá-lo de um `LIKE` reescrito.
 
-*Restrito depois da v1.6.2 (#145):* só um limite da faixa que o DuckDB faz de
-um `LIKE` de prefixo (`C >= 'joao '` com seu par `C < 'joao!'`) é comparado
-byte a byte, quando termina em espaço ou tem um byte abaixo do espaço; qualquer
-outro limite vai ao Firebird. Veja o `CHANGELOG`.
-
 ### Filtros reportados
 
 `firebird_unpushed_mode = 'error'` agora para estes filtros, que o DuckDB

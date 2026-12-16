@@ -47,11 +47,6 @@ still pushed.
 `C >= 'joao   '`, is now compared byte by byte instead of by Firebird. The
 scan can't tell it from a rewritten `LIKE`.
 
-*Narrowed after v1.6.2 (#145):* only a bound of the range DuckDB makes of a
-prefix `LIKE` (`C >= 'joao '` with its partner `C < 'joao!'`) is compared byte
-by byte, when it ends in a space or has a byte below a space; any other bound
-goes to Firebird. See the `CHANGELOG`.
-
 ### Reported filters
 
 `firebird_unpushed_mode = 'error'` now stops these filters, which DuckDB

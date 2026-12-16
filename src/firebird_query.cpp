@@ -696,6 +696,11 @@ static void CollectPrefixBounds(FilterColumn &column, const TableFilter &filter)
     CollectTextBounds(filter, bounds);
     for (const auto &p : bounds.lower) {
         std::string q;
+        // No `q`: on DuckDB 1.5, a `p` that ends in U+10FFFF (DuckDB text is
+        // valid UTF-8). DuckDB checks the prefix again, but Firebird could drop
+        // a row it keeps ('p' || chr(9) under PAD SPACE), so the lone `>=` stays
+        // with the scan. A hand-written `>= 'p'` of that shape can't be told
+        // apart. On DuckDB 2.0 only a `p` made of U+10FFFF alone, never local.
         if (!RaiseLastCodePoint(p, q)) {
             column.prefix_lower_bounds.insert(p);
             continue;

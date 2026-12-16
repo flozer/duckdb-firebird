@@ -124,7 +124,8 @@ U+212A). With `PAD SPACE`, Firebird counts `'ABC' >= 'ABC '` as true, and an
 ICU collation ignores most control characters, so before translating a column's
 filter, Build() collects the `>=` and `<` text bounds of every AND on it (a
 flat `CONJUNCTION_AND` on DuckDB 1.5, nested AND expressions on 2.0). A `>=`
-whose `<` partner is among them (or that has none), and that partner, stay
+whose `<` partner is among them (or that has none: on DuckDB 1.5, a `p` ending
+in U+10FFFF, which can't be told from a hand-written one), and that partner, stay
 with the scan when their text ends in a space or has a byte below a space,
 compared byte by byte, reported as `UNSUPPORTED_OP`. Every other bound goes to
 Firebird. A pair written by hand, or a range DuckDB reduces to one, is

@@ -318,7 +318,9 @@ scan, byte by byte, as `LIKE` does; the other bound goes to Firebird unless it
 does too. A range written by hand as exactly such a pair, or that DuckDB
 reduces to one, gets the `LIKE` answer: `C >= 'ABC ' AND C < 'ABC!'` misses
 `'ABC'`, which Firebird returns. (`C >= 'ABC ' AND C < 'abc!'` is such a pair
-on DuckDB 2.0 only.) Such a bound adds `UNSUPPORTED_OP` to
+on DuckDB 2.0 only.) On DuckDB 1.5 a prefix that ends in U+10FFFF has no upper
+bound, so a lone `C >= 'p'` whose `p` ends in U+10FFFF and has a byte below a
+space is compared by the scan too, also when written by hand. Such a bound adds `UNSUPPORTED_OP` to
 `not_pushed_reasons`, so `firebird_unpushed_mode = 'error'` stops such a
 `LIKE` too. Any other range bound goes to Firebird, which applies `PAD SPACE`
 and the collation: `C >= 'ABC '` alone, `C < 'ABC '`, `C BETWEEN 'ABC ' AND 'X'`.
@@ -2012,7 +2014,7 @@ goes as a range. On a `PAD SPACE` column (also UTF8), a bound of that range
 (`C >= 'ABC '` with its partner `C < 'ABC!'`) is compared by the scan, byte by
 byte, when it ends in a space or has a byte below a space; the other bound is
 still pushed unless it does too. Any other range bound goes to Firebird
-(see Known limits under
+(see the **Known limits** paragraph of
 [Filters the scan applies itself](#filters-the-scan-applies-itself)). An `OR` of comparisons on one text column
 (`C = 'a' OR C > 'x'`) goes to Firebird whole when every part can be pushed.
 
