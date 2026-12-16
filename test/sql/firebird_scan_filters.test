@@ -1487,9 +1487,10 @@ SELECT ID FROM rw.main.SCAN_FILTERS_PAIR WHERE V >= 'abc ' AND V >= 'abb' AND V 
 # On DuckDB 2.0 the same holds for the pair it makes of ILIKE 'abc %':
 # `>= 'ABC '` stays with the scan (byte by byte, so 'ABC' is out), and
 # `< 'abc!'` goes to Firebird. DuckDB 1.5 makes no range of ILIKE, so both
-# bounds go to Firebird, which returns 1, 2, 3, 6.
+# bounds go to Firebird, which returns 1, 2, 3, 6. (A DuckDB 1.5 built without
+# its git tags reports v0.0.1.)
 query I
-SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) = CASE WHEN version() LIKE 'v1.%' THEN '1,2,3,6' ELSE '1,2,6' END
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) = CASE WHEN version() LIKE 'v1.%' OR version() LIKE 'v0.%' THEN '1,2,3,6' ELSE '1,2,6' END
 FROM rw.main.SCAN_FILTERS_PAIR WHERE CI >= 'ABC ' AND CI < 'abc!';
 ----
 true
@@ -1595,6 +1596,16 @@ SELECT contains(remote_sql, '>= ?') FROM firebird_last_query();
 false
 
 endloop
+
+# Known limit: on DuckDB 1.5 a hand-written lone `>=` whose text ends in
+# U+10FFFF and has a byte below a space can't be told from that prefix, so it
+# stays with the scan (8, 11, 12). On DuckDB 2.0 it goes to Firebird, which
+# returns 8, 12 (isql).
+query I
+SELECT string_agg(ID::VARCHAR, ',' ORDER BY ID) = CASE WHEN version() LIKE 'v1.%' OR version() LIKE 'v0.%' THEN '8,11,12' ELSE '8,12' END
+FROM rw.main.SCAN_FILTERS_CTRL WHERE V >= 'abd' || chr(9) || chr(1114111);
+----
+true
 
 statement ok
 SELECT * FROM firebird_execute('rw', 'DROP TABLE SCAN_FILTERS_CTRL');
