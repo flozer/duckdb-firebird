@@ -63,9 +63,6 @@ async function main() {
   const weeks = [];
   for (let cursor = new Date(START_DATE); cursor <= today; cursor = addDays(cursor, 7)) {
     const { year, week } = isoWeekParts(cursor);
-    if (week === 53) {
-      continue;
-    }
     weeks.push({ year, week });
   }
 
