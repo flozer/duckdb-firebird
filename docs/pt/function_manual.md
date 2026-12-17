@@ -336,9 +336,9 @@ inteiro ao Firebird, como `C IN ('a', 'b')` e `C = 'a' OR C = 'b'`, quando todas
 as partes podem ir; uma parte `NULL` constante e ignorada. Um `OR` que mistura
 outras condicoes (`C IS NULL OR C = 'a'`) e comparado pelo DuckDB, tambem byte a
 byte, e por isso pode perder linhas iguais apenas pela collation. O mesmo vale
-para um `OR` de comparacoes com uma parte que nao pode ir (um limite que termina
-em espaco ou tem um byte abaixo do espaco em uma coluna `PAD SPACE`, ou uma
-constante nao ASCII em uma coluna `CHARACTER SET NONE`); ele acrescenta
+para um `OR` de comparacoes com uma parte que nao pode ir (um limite de range
+com mais de 5000 caracteres, ou uma constante nao ASCII em uma coluna
+`CHARACTER SET NONE`); ele acrescenta
 `UNSUPPORTED_OP` ou `NONE_CHARSET` a `not_pushed_reasons`, tambem quando outro
 filtro da coluna foi enviado, e `firebird_unpushed_mode = 'error'` o impede.
 `C IN ('a', 'b')` e `C = 'a' OR C = 'b'` nao sao afetados, exceto em:
@@ -368,6 +368,26 @@ byte a byte, sem `PAD SPACE` nem a collation da coluna. Isso vale para:
   gravados tem caracteres de controle abaixo do espaco.
 
 Esses casos nao dao erro nem motivo. Sao iguais aos da v1.6.1.
+
+O DuckDB transforma um `LIKE 'ABC %'` de prefixo (tambem `prefix(C, 'ABC ')`
+e, no DuckDB 2.0, outras formas de prefixo como `starts_with`) em
+`C >= 'ABC ' AND C < 'ABC!'`, com o ultimo caractere aumentado em um. O DuckDB
+2.0 tambem transforma `ILIKE 'abc %'` em `C >= 'ABC ' AND C < 'abc!'`. Em
+coluna `PAD SPACE` o Firebird considera `'ABC' >= 'ABC '` verdadeiro, e uma
+collation ICU como `UNICODE_CI` ignora a maioria dos caracteres de controle.
+Entao um limite desse par que termina em espaco ou tem um byte abaixo do espaco
+e comparado pelo scan, byte a byte, como o `LIKE` faz; o outro limite vai ao
+Firebird, a menos que tambem seja assim. Um range escrito a mao exatamente como
+um desses pares, ou que o DuckDB reduz a um deles, recebe a resposta do `LIKE`:
+`C >= 'ABC ' AND C < 'ABC!'` perde `'ABC'`, que o Firebird devolve.
+(`C >= 'ABC ' AND C < 'abc!'` e um desses pares so no DuckDB 2.0.) No DuckDB
+1.5 um prefixo que termina em U+10FFFF nao tem limite superior, entao um
+`C >= 'p'` sozinho cujo `p` termina em U+10FFFF e tem um byte abaixo do espaco
+tambem e comparado pelo scan, mesmo escrito a mao. Esse limite
+acrescenta `UNSUPPORTED_OP` a `not_pushed_reasons`, entao
+`firebird_unpushed_mode = 'error'` tambem impede esse `LIKE`. Qualquer outro
+limite de range vai ao Firebird, que aplica `PAD SPACE` e a collation:
+`C >= 'ABC '` sozinho, `C < 'ABC '`, `C BETWEEN 'ABC ' AND 'X'`.
 
 Uma lista `NOT IN` de texto vai ao Firebird, em listas de 1500 valores (sem
 os valores que a coluna nao comporta, que o DuckDB confere), exceto em uma
@@ -2869,10 +2889,12 @@ espaco no fim faltava em `WHERE c = 'ABC'` e sobrava em `c NOT IN ('ABC')`.)
 Isso nao precisa de opcao, exceto para BLOB de texto NONE ou
 `none_encoding='blob'`. Outras formas, como `LIKE '%ABC'`, ficam no DuckDB.
 Um `LIKE 'ABC%'` de prefixo vai como range. Em coluna `PAD SPACE` (tambem
-UTF8), um limite de range que termina em espaco (`C >= 'ABC '`, o limite
-inferior de `LIKE 'ABC %'`) e comparado pelo scan, byte a byte; o outro
-limite continua sendo empurrado. Isso vale tambem para um limite com byte
-abaixo do espaco. Um `OR` de comparacoes em uma coluna de texto
+UTF8), um limite desse range (`C >= 'ABC '` com seu par `C < 'ABC!'`) e
+comparado pelo scan, byte a byte, quando termina em espaco ou tem um byte
+abaixo do espaco; o outro limite continua sendo empurrado, a menos que tambem
+seja assim.
+Qualquer outro limite de range vai ao Firebird (veja o paragrafo **Limites conhecidos** de
+[Filtros aplicados pelo proprio scan](#filtros-aplicados-pelo-proprio-scan)). Um `OR` de comparacoes em uma coluna de texto
 (`C = 'a' OR C > 'x'`) vai inteiro ao Firebird quando todas as partes podem
 ser empurradas.
 

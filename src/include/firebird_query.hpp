@@ -20,10 +20,15 @@ namespace duckdb {
 // 4-byte character as two.
 bool FirebirdColumnTakes(const FirebirdColumnDesc *desc, Value &value, idx_t *cast_length = nullptr);
 
-// True when an ordering bound (`<`, `<=`, `>`, `>=`) with this text must stay
-// with the scan: the column is PAD SPACE, and the text ends in a space or has a
-// byte below a space. Firebird pads the shorter side with spaces, so 'ABC' is
-// >= 'ABC ' and >= 'ABC\x1f' for it, but not byte by byte.
+// True when a bound of the range DuckDB makes of LIKE 'p%' must stay with the
+// scan: the column is PAD SPACE, and the text ends in a space or has a byte
+// below a space. Firebird pads the shorter side with spaces, so 'ABC' is
+// >= 'ABC ' and >= 'ABC\x1f' for it, but not byte by byte; an ICU collation
+// ignores most control characters. Build() asks only for the bounds of such a
+// range: a `>= 'p'` with its `< 'q'` partner (`p` with its last character
+// raised by one, or the DuckDB 2.0 ILIKE pair), that partner, and a `>=` for
+// which DuckDB makes no partner. Every other bound goes to Firebird, which
+// applies PAD SPACE and the collation as the query asks.
 bool FirebirdBoundStaysLocal(const FirebirdColumnDesc *desc, const std::string &text);
 
 // `column <op> 'text'` as the scan's own filter translation spells it, cast of

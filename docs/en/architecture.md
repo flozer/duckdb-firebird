@@ -109,10 +109,27 @@ Some filters are still left to DuckDB, and can drop such rows:
 - an `OR` of comparisons that can't go whole, or that mixes other conditions.
   `col = 'a' OR col > 'b'` goes whole, every part in one predicate, when each
   part can go to Firebird; a constant `NULL` part is skipped. If one part can't
-  (a bound that ends in a space or has a byte below a space on a `PAD SPACE`
-  column, a non-ASCII value on a `CHARACTER SET NONE` column), the `OR` stays
-  with DuckDB and adds `UNSUPPORTED_OP` or `NONE_CHARSET` to
-  `not_pushed_reasons`, also when another filter on the column was pushed.
+  (a range bound longer than 5000 characters, a non-ASCII value on a
+  `CHARACTER SET NONE` column), the `OR` stays with DuckDB and adds
+  `UNSUPPORTED_OP` or `NONE_CHARSET` to `not_pushed_reasons`, also when
+  another filter on the column was pushed.
+
+DuckDB turns `LIKE 'p%'` and `prefix(col, 'p')` (on 2.0 also other prefix forms
+such as `starts_with`) into `col >= 'p' AND col < 'q'`,
+`q` being `p` with its last code point raised by one (`FindNextLegalUTF8`; for
+a last U+10FFFF, DuckDB 1.5 makes no `q` and 2.0 drops it and raises the code
+point before). DuckDB 2.0 also makes a range of an ASCII `ILIKE 'p%'`:
+`>= upper(p)` and `<` the lower-case `p` raised (with `i` and `k` as U+0130 and
+U+212A). With `PAD SPACE`, Firebird counts `'ABC' >= 'ABC '` as true, and an
+ICU collation ignores most control characters, so before translating a column's
+filter, Build() collects the `>=` and `<` text bounds of every AND on it (a
+flat `CONJUNCTION_AND` on DuckDB 1.5, nested AND expressions on 2.0). A `>=`
+whose `<` partner is among them (or that has none: on DuckDB 1.5, a `p` ending
+in U+10FFFF, which can't be told from a hand-written one), and that partner, stay
+with the scan when their text ends in a space or has a byte below a space,
+compared byte by byte, reported as `UNSUPPORTED_OP`. Every other bound goes to
+Firebird. A pair written by hand, or a range DuckDB reduces to one, is
+indistinguishable, and gets the `LIKE` answer.
 
 A list that is too long, has such a non-ASCII value or such a `UNICODE_FSS`
 value gives no error by itself: it adds `TEXT_IN_BYTEWISE` to
