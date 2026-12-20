@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
   "label": "downloads",
-  "message": "47K total",
+  "message": "48K total",
   "color": "blue",
-  "total": 46541,
+  "total": 47921,
   "extension": "firebird",
   "source": "https://duckdb.org/community_extensions/download_metrics",
   "source_data": "https://community-extensions.duckdb.org/download-stats-weekly",
-  "weeks_with_data": 50,
-  "last_update": "2026-12-13T04:00:28.706Z",
-  "generated_at": "2026-12-13T21:56:53.008Z"
+  "weeks_with_data": 51,
+  "last_update": "2026-12-20T04:00:25.654Z",
+  "generated_at": "2026-12-20T12:37:41.790Z"
 }
