@@ -134,6 +134,11 @@ the previous build. Check with
 and, if you need the new build at once, use the release asset (below;
 `-duckdb2` suffix for DuckDB v2.0).
 
+v1.6.3 (GitHub release) fixes text ranges whose bound ends in a space, which
+v1.6.2 compared byte by byte, and finds a default Firebird install on Windows
+without setup; see [release_notes_v1.6.3.md](release_notes_v1.6.3.md). Upgrade
+if you filter text ranges or run on Windows.
+
 v1.6.2 (GitHub release) fixes scans that missed rows on `CHARACTER SET NONE`
 text columns stored with trailing spaces, and `OR` / `LIKE 'ABC %'` filters on
 text; see [release_notes_v1.6.2.md](release_notes_v1.6.2.md). Upgrade if you

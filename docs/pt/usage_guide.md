@@ -136,6 +136,12 @@ build anterior. Confira com
 e, se precisar do build novo na hora, use o asset do release (abaixo; sufixo
 `-duckdb2` para o DuckDB v2.0).
 
+A v1.6.3 (release no GitHub) corrige faixas de texto cujo limite termina em
+espaco, que a v1.6.2 comparava byte a byte, e acha uma instalacao padrao do
+Firebird no Windows sem configuracao; veja
+[release_notes_v1.6.3.md](release_notes_v1.6.3.md). Atualize se voce filtra
+faixas de texto ou usa Windows.
+
 A v1.6.2 (release no GitHub) corrige scans que perdiam linhas em colunas
 texto `CHARACTER SET NONE` gravadas com espacos no fim, e filtros `OR` /
 `LIKE 'ABC %'` em texto; veja [release_notes_v1.6.2.md](release_notes_v1.6.2.md).

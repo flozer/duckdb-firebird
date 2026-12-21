@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [v1.6.3] - 2026-12-21
+
 ### Fixed
 
 - **Windows: a default Firebird install is found without setup** (#150). The
