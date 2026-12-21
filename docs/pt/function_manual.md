@@ -56,7 +56,13 @@ dinamico do sistema:
   `libfbclient2` / `firebird*-server`).
 - macOS: `libfbclient.dylib` (de uma instalacao Firebird).
 - Windows: `fbclient.dll` ou `fbclient_ms.dll` (de uma instalacao
-  Firebird ou do pacote Firebird ODBC client).
+  Firebird ou do pacote Firebird ODBC client). O instalador do Firebird
+  nao coloca a pasta dele no `PATH`, entao depois desses nomes a extensao
+  tenta tambem `%ProgramFiles%\Firebird\Firebird_<N>_0\fbclient.dll`
+  (Firebird 6, 5, 4 e 3, do mais novo ao mais antigo). Um `fbclient.dll`
+  que existe mas nao carrega (32 bits num processo 64 bits, ou falta uma
+  DLL de que ele precisa) aparece na
+  mensagem de erro com o motivo.
 
 Quando a biblioteca esta em caminho nao-padrao, defina
 `DUCKDB_FIREBIRD_CLIENT_LIBRARY` com o caminho absoluto antes da
