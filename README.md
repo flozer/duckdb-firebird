@@ -11,7 +11,7 @@
   </p>
   <p>
     <a href="LICENSE"><img alt="license MIT" src="https://img.shields.io/badge/license-MIT-green.svg"></a>
-    <a href="https://github.com/flozer/duckdb-firebird/releases/tag/v1.6.2"><img alt="release v1.6.2" src="https://img.shields.io/badge/release-v1.6.2-blue.svg"></a>
+    <a href="https://github.com/flozer/duckdb-firebird/releases/tag/v1.6.3"><img alt="release v1.6.3" src="https://img.shields.io/badge/release-v1.6.3-blue.svg"></a>
     <a href="https://github.com/flozer/duckdb-firebird/actions/workflows/build-linux-fb-matrix.yml"><img alt="linux matrix" src="https://github.com/flozer/duckdb-firebird/actions/workflows/build-linux-fb-matrix.yml/badge.svg"></a>
     <a href="https://github.com/duckdb/community-extensions/pull/1980"><img alt="community extension merged" src="https://img.shields.io/badge/DuckDB%20community-merged-brightgreen.svg"></a>
     <a href="https://duckdb.org/community_extensions/download_metrics"><img alt="total DuckDB Community downloads for firebird" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fflozer%2Fduckdb-firebird%2Fmain%2F.github%2Fbadges%2Fdownloads.json"></a>
@@ -261,9 +261,11 @@ update is a separate, explicitly authorized publication step. The copy in
 mirrors the latest prepared descriptor. Descriptors pin an immutable
 commit SHA in `repo.ref` (catalog convention).
 
-`main` is at **v1.6.2** (see
-[docs/en/release_notes_v1.6.2.md](docs/en/release_notes_v1.6.2.md) and
-[CHANGELOG.md](CHANGELOG.md)). This release fixes scans that missed rows on
+`main` is at **v1.6.3** (see
+[docs/en/release_notes_v1.6.3.md](docs/en/release_notes_v1.6.3.md) and
+[CHANGELOG.md](CHANGELOG.md)). This release fixes text ranges whose bound ends
+in a space, which v1.6.2 compared byte by byte, and finds a default Firebird
+install on Windows. v1.6.2 fixed scans that missed rows on
 `CHARACTER SET NONE` text columns, which Firebird compares ignoring trailing
 spaces, and `OR` / `LIKE` filters on text. v1.6.1 fixed `WHERE` filters the
 scan could not send to Firebird, and text `IN` lists that ignored the
