@@ -71,7 +71,17 @@ static std::string PlatformOpenError() {
 // fbclient.dll (MS runtime) and fbclient_ms.dll (older MSVC).
 static std::vector<std::string> DefaultLibraryCandidates() {
 #ifdef _WIN32
-    return {"fbclient.dll", "fbclient_ms.dll"};
+    std::vector<std::string> names {"fbclient.dll", "fbclient_ms.dll"};
+    // The Firebird installer doesn't put its folder on PATH, so the bare
+    // names miss a default install (#150). Try its default folders too,
+    // newest first; a folder that isn't there is skipped.
+    // ponytail: fixed version list, add a version here when Firebird ships one.
+    if (const char *pf = std::getenv("ProgramFiles")) {
+        for (const char *v : {"6", "5", "4", "3"}) {
+            names.push_back(std::string(pf) + "\\Firebird\\Firebird_" + v + "_0\\fbclient.dll");
+        }
+    }
+    return names;
 #elif defined(__APPLE__)
     return {"libfbclient.dylib"};
 #else
@@ -171,12 +181,25 @@ const FirebirdClientApi &fbapi() {
 
     // 2. Platform defaults, in install-likelihood order.
     for (const auto &name : DefaultLibraryCandidates()) {
-        tried.push_back(name);
         if (auto h = PlatformOpen(name.c_str())) {
             BindSymbols(api, h, name);
             loaded = true;
             return api;
         }
+#ifdef _WIN32
+        // A library that is there but doesn't load (a 32-bit fbclient.dll in
+        // a 64-bit process) says why; "not found" stays implicit.
+        DWORD err = GetLastError();
+        if (err != ERROR_MOD_NOT_FOUND && err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) {
+            std::string why = PlatformOpenError();
+            while (!why.empty() && (why.back() == '\n' || why.back() == '\r' || why.back() == ' ')) {
+                why.pop_back();
+            }
+            tried.push_back(name + " (error " + std::to_string(err) + ": " + why + ")");
+            continue;
+        }
+#endif
+        tried.push_back(name);
     }
 
     std::string msg =

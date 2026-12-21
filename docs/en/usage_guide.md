@@ -1124,7 +1124,10 @@ before `LOAD`. On an unsigned local build, run the CLI with `-unsigned`.
 ### Wrong `fbclient.dll` on Windows
 
 Make sure the correct `fbclient.dll` is on `PATH` or next to
-`duckdb.exe`. Mixing an old Firebird client with a newer database can
+`duckdb.exe`. A Firebird installed in its default folder
+(`C:\Program Files\Firebird\Firebird_<N>_0`) is found without that. Anywhere
+else, set `DUCKDB_FIREBIRD_CLIENT_LIBRARY` to the full path of `fbclient.dll`
+before `ATTACH`; it must be the 64-bit client. Mixing an old Firebird client with a newer database can
 cause an unknown-type error.
 
 ### Broken accents
