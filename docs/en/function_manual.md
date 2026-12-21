@@ -22,8 +22,8 @@ when set, it is the only one tried), then `libfbclient.so.2` /
 Firebird installer for Windows doesn't put its folder on `PATH`, so on Windows
 the extension then also tries `%ProgramFiles%\Firebird\Firebird_<N>_0\fbclient.dll`
 (Firebird 6, 5, 4 and 3, newest first). A `fbclient.dll` that is there but
-doesn't load (a 32-bit one in a 64-bit process) is listed in the error with
-the reason.
+doesn't load (a 32-bit one in a 64-bit process, or a missing DLL it needs) is
+listed in the error with the reason.
 
 **Interrupting a query.** Interrupting a DuckDB query (Ctrl+C in the CLI,
 `interrupt()` in a client) also cancels the Firebird request it is waiting

@@ -11,7 +11,8 @@
   `fbclient.dll` and `fbclient_ms.dll`, the extension now also tries
   `%ProgramFiles%\Firebird\Firebird_<N>_0\fbclient.dll` for Firebird 6, 5, 4
   and 3, newest first. When a `fbclient.dll` is there but doesn't load (a
-  32-bit one in a 64-bit process), the error now says why.
+  32-bit one in a 64-bit process, or a missing DLL it needs), the error now
+  says why.
 - **Wrong rows**: v1.6.2 compared any range bound that ends in a space or has
   a byte below a space byte by byte on a `PAD SPACE` column, ignoring
   `PAD SPACE` and the collation: `C >= 'abc '` missed `'abc'`, and on

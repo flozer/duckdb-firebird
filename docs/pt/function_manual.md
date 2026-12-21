@@ -60,7 +60,8 @@ dinamico do sistema:
   nao coloca a pasta dele no `PATH`, entao depois desses nomes a extensao
   tenta tambem `%ProgramFiles%\Firebird\Firebird_<N>_0\fbclient.dll`
   (Firebird 6, 5, 4 e 3, do mais novo ao mais antigo). Um `fbclient.dll`
-  que existe mas nao carrega (32 bits num processo 64 bits) aparece na
+  que existe mas nao carrega (32 bits num processo 64 bits, ou falta uma
+  DLL de que ele precisa) aparece na
   mensagem de erro com o motivo.
 
 Quando a biblioteca esta em caminho nao-padrao, defina

@@ -1132,7 +1132,8 @@ Garanta que o `fbclient.dll` correto esta no `PATH` ou ao lado do
 `duckdb.exe`. Um Firebird instalado na pasta padrao
 (`C:\Program Files\Firebird\Firebird_<N>_0`) e achado sem isso. Em outro
 lugar, defina `DUCKDB_FIREBIRD_CLIENT_LIBRARY` com o caminho completo do
-`fbclient.dll` antes do `ATTACH`; ele precisa ser o cliente 64 bits. Misturar cliente Firebird antigo com banco novo pode causar
+`fbclient.dll` antes do `ATTACH`; ele precisa ser o cliente 64 bits.
+Misturar cliente Firebird antigo com banco novo pode causar
 erro de tipo desconhecido.
 
 ### Acentos quebrados

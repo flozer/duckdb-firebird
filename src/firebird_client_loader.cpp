@@ -188,9 +188,14 @@ const FirebirdClientApi &fbapi() {
         }
 #ifdef _WIN32
         // A library that is there but doesn't load (a 32-bit fbclient.dll in
-        // a 64-bit process) says why; "not found" stays implicit.
+        // a 64-bit process, a missing dependency) says why; "not found"
+        // stays implicit. A missing dependency is also ERROR_MOD_NOT_FOUND,
+        // so a path candidate is checked on disk.
         DWORD err = GetLastError();
-        if (err != ERROR_MOD_NOT_FOUND && err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND) {
+        bool there = name.find_first_of("\\/") != std::string::npos
+                         ? GetFileAttributesA(name.c_str()) != INVALID_FILE_ATTRIBUTES
+                         : (err != ERROR_MOD_NOT_FOUND && err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND);
+        if (there) {
             std::string why = PlatformOpenError();
             while (!why.empty() && (why.back() == '\n' || why.back() == '\r' || why.back() == ' ')) {
                 why.pop_back();
