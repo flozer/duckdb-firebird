@@ -96,6 +96,13 @@ $env:Path = 'C:\Program Files\Firebird\Firebird_5_0;' + $env:Path
 `build_windows_local.bat` already copies the FB5 DLL into
 `build\release\` as part of the post-build step.
 
+With no `fbclient.dll` on the search path at all, v1.6.3+ also tries the
+installer's default folders, `%ProgramFiles%\Firebird\Firebird_<N>_0`
+(Firebird 6, 5, 4 and 3, newest first), so a stock install works with no
+setup. A copy found on the search path, such as an old
+`System32\FBCLIENT.DLL`, still wins, so the fixes above still matter on a
+machine with more than one Firebird version.
+
 ## Step 4 — Create a sandbox database
 
 ```sql

@@ -123,9 +123,9 @@ catalog.
 
 ### Current status
 
-The current public version of the project is `v1.6.2`. The publishing
+The current public version of the project is `v1.6.3`. The publishing
 request to the DuckDB Community catalog was merged at
-[`duckdb/community-extensions#3988`](https://github.com/duckdb/community-extensions/pull/3988),
+[`duckdb/community-extensions#4039`](https://github.com/duckdb/community-extensions/pull/4039),
 with `repo.ref` pinned to the release commit. The catalog builds and
 publishes each DuckDB line (v1.5.x and v2.0.x) on its own, so for a while
 after a merge `INSTALL firebird FROM community` on one line can still fetch
